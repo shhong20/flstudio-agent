@@ -41,7 +41,10 @@ def request_tool(provider, model, system, messages, allowed, timeout):
                            for n in allowed])
     else:
         raise ValueError("Agent mode requires OpenAI or Anthropic")
+    secrets = {k:headers.pop(k) for k in ("Authorization","x-api-key") if k in headers}
     req = urllib.request.Request(url, json.dumps(body).encode(), headers)
+    for key,value in secrets.items():
+        req.add_unredirected_header(key,value)
     with urllib.request.urlopen(req,timeout=timeout) as response:
         data = json.load(response)
     if provider == "openai":

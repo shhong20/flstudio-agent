@@ -170,7 +170,10 @@ def ask(provider, model, prompt, instruction, progress=None):
         body.update(system=instruction, max_tokens=8192)
     if progress:
         body["stream"] = True
+    secrets = {k:headers.pop(k) for k in ("Authorization","x-api-key") if k in headers}
     request = urllib.request.Request(url, json.dumps(body).encode(), headers)
+    for key,value in secrets.items():
+        request.add_unredirected_header(key,value)
     with urllib.request.urlopen(request, timeout=90) as response:
         if progress:
             return streamed(response, provider, progress)

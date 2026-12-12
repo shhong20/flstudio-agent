@@ -36,6 +36,7 @@
         commit.setColour(TextButton::buttonColourId,Colour(0xff0c776c));
         reset.onClick=[this]{
             if(!dirty || !send.isEnabled()) return;
+            draft().deleteFile(); recover.setEnabled(false);
             notes=original.clone(); dirty=false; play.setEnabled(true); reveal.setEnabled(true);
             status.setText("",dontSendNotification); repaint();
         };
@@ -68,7 +69,7 @@
     }
     void paintRoll(Graphics& g) {
         g.setColour(Colour(0xffacbcd3)); g.setFont(12.f);
-        g.drawText("1/16   •   drag to move   •   Shift to resize",660,139,252,27,Justification::centredRight);
+        g.drawText(ui("1/16   •   drag to move   •   Shift to resize","1/16   •   드래그 이동   •   Shift 길이 조정"),660,139,252,27,Justification::centredRight);
         for(int i=0;i<24;++i) {
             int pitch=bottom+23-i;
             int pc=pitch%12;
@@ -153,4 +154,4 @@
         }
         markDirty();
     }
-    void mouseUp(const MouseEvent&) override { selected=-1; }
+    void mouseUp(const MouseEvent&) override { selected=-1; saveDraft(); }

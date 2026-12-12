@@ -1,3 +1,7 @@
 #!/bin/bash
-cd "$(dirname "$0")" || exit 1
-python3 setup_studio.py
+set -eu
+cd "$(dirname "$0")"
+if [[ -x worker/studio-worker ]]; then
+    exec ./worker/studio-worker --install
+fi
+exec python3 setup_studio.py

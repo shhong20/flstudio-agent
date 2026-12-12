@@ -1,4 +1,33 @@
-# FL Studio Agent · v0.9 개발판
+# Studio Agent 1.0.0-rc.1
+
+Windows x64와 macOS용 JUCE VST3 및 독립 실행 앱입니다. 정식 출시 전 검증용 빌드이며 코드 서명과 macOS 공증을 마치지 않았습니다. FL Studio 및 실모델 종단 테스트는 별도입니다.
+
+## 빠른 설치
+
+1. [최신 패키지](https://github.com/shhong20/flstudio-agent/actions/workflows/vst.yml)에서 운영체제별 ZIP을 내려받습니다. SHA256SUMS는 내부 StudioAgent.tar.gz의 체크섬입니다.
+2. FL Studio와 기존 앱을 종료합니다. ZIP과 내부 tar.gz를 모두 풀고 worker, Standalone, Studio Agent.vst3 폴더가 함께 있는지 확인합니다.
+3. Windows는 Install.cmd, macOS는 Install.command를 실행합니다. 기본 앱은 별도 Python이나 pip가 필요 없습니다. 운영체제가 실행을 차단하면 보안 설정을 해제하지 마세요.
+4. Windows의 %LOCALAPPDATA%/Programs/Studio Agent 또는 macOS의 ~/Applications에서 독립 앱을 실행합니다. VST3 설치 위치는 Windows의 %LOCALAPPDATA%/Programs/Common/VST3 또는 macOS의 ~/Library/Audio/Plug-Ins/VST3입니다.
+5. offline을 선택한 뒤 '95 BPM F minor R&B 8마디 전체 편곡'을 입력하고 작곡을 누르세요. 미리듣기와 파일 버튼을 확인하세요. 오른쪽의 EN 또는 한국어 버튼으로 주요 컨트롤의 언어를 바꿀 수 있습니다. 일부 로그와 모델 출력은 영어로 표시됩니다.
+
+## 복구와 데이터
+
+피아노롤에서 편집을 마치고 마우스를 놓으면 세션 폴더에 autosave.studio를 기록합니다. 같은 세션에서 복구를 누르거나 열기로 파일을 선택하세요. 편집 저장 또는 취소 후 임시본은 제거됩니다. 열 수 없는 중복 노트나 빈 악보는 마지막으로 저장한 정상 버전을 사용하세요. 임시본은 FL 프로젝트를 복원하지 않습니다.
+
+사용자 홈의 .flstudio-agent에 실행부(worker), 기록과 악보(sessions), 임시 입력과 출력(inbox)이 저장됩니다. 채팅은 평문이므로 API 키는 키 설정 창에만 입력하세요. 업데이트는 인접한 .previous-*.bak에 기존 설치를 남기며 설치 중 파일 교체 오류가 발생하면 이전 파일로 복구를 시도합니다.
+
+## 선택 기능과 검증 범위
+
+OpenAI와 Anthropic의 도구 호출 모델을 사용하려면 API 키와 모델 ID가 필요합니다. 유료 호출이 발생합니다. Ollama는 별도 설치된 로컬 서버를 사용합니다. FL tempo 및 믹싱 적용에는 선택적 브리지가 필요합니다. 이 경우에만 Python 3.12와 Git을 준비하고 패키지 폴더에서 python setup_studio.py --runtime-only --setup-fl을 실행하세요. Windows는 하단의 loopMIDI 설정도 필요합니다.
+
+작곡 테스트는 빈 프로젝트에서 진행하세요. 설치 후 오프라인 편곡, 수정, 복원, WAV 출력, 실제 FL Studio 재검색 및 피아노롤 가져오기를 확인합니다. 각 모델에서 동일한 요청과 구간 편집을 실행해 음표와 BPM을 확인하고, 테스트 믹서 슬롯의 변경과 실행 취소를 검증합니다. 호스트 자동 테스트는 FL Studio 직접 검증을 대체하지 않습니다.
+
+## 배포 전 확인
+
+- 저장소의 공개 여부와 별개로 소스 라이선스를 임의 지정하지 않았습니다. [JUCE 8 라이선스](https://juce.com/get-juce/) 및 선택한 배포 조건, 제3자 고지 사항과 VST3 SDK 조건을 확인하세요.
+- worker/NOTICES에 패키지 목록과 수집 가능한 라이선스 문서를 포함합니다. 이 목록은 빌드 환경 인벤토리입니다. 배포물별 권리와 고지의 완전한 확인은 남아 있습니다.
+- 아래 개발 이력의 Python 설치 절차는 소스 실행 또는 과거 버전용입니다. RC 패키지 설치는 상단 절차가 우선입니다.
+
 
 ## v0.9 피아노롤 편집과 프로젝트 파일
 

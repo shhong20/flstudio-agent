@@ -9,15 +9,16 @@ root = Path.home() / ".flstudio-agent"
 runtime = root / "runtime"
 inbox = root / "inbox"
 inbox.mkdir(exist_ok=True)
-python = runtime / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-subprocess.run([str(python), "-c", "import conductor, mix"], cwd=runtime, check=True)
+binary = root / "worker" / ("studio-worker.exe" if os.name=="nt" else "studio-worker")
+cmd = [str(binary)] if binary.exists() else [str(runtime/".venv"/("Scripts/python.exe" if os.name=="nt" else "bin/python")), "-I",str(runtime/"launch.py")]
+subprocess.run(cmd+["--self-test"],check=True,timeout=90)
 session = uuid.uuid4().hex
 for prompt, restore in [("8마디 R&B", 0), ("3~4마디 베이스 빼줘", 0), ("Restore", 1)]:
     uid = uuid.uuid4().hex
     path = inbox / (uid + ".request")
     path.write_text(json.dumps(dict(prompt=prompt, session=session, provider="offline",
                                     restore=restore)), encoding="utf8")
-    subprocess.run([str(python), "-I", str(runtime / "launch.py"), uid], check=True, timeout=40)
+    subprocess.run(cmd+[uid], check=True, timeout=90)
     reply = json.loads(path.with_suffix(".reply").read_text())
     print(reply["message"])
     assert reply["notes"] and reply["metrics"]["peak"] < 0
@@ -37,7 +38,7 @@ for mode in ("master", "capture"):
                          (.1*math.sin(i*2*math.pi*440/48000) for i in range(4800)))
         path.with_suffix(".raw").write_bytes(block*50)
     path.write_text(json.dumps(dict(session=session,mode=mode,rate=48000)),encoding="utf8")
-    subprocess.run([str(python), "-I", str(runtime / "launch.py"), uid], check=True, timeout=40)
+    subprocess.run(cmd+[uid], check=True, timeout=90)
     assert json.loads(path.with_suffix(".reply").read_text())["wav"]
     assert path.with_suffix(".wav").read_bytes().startswith(b"RIFF")
     assert not path.with_suffix(".raw").exists()
@@ -47,7 +48,7 @@ for index,command in enumerate([dict(mode="edit",base=3,notes=[[0,0,.25,65,77],[
     uid=uuid.uuid4().hex
     path=inbox/(uid+".request")
     path.write_text(json.dumps(dict(command,session=session)),encoding="utf8")
-    subprocess.run([str(python), "-I", str(runtime / "launch.py"), uid], check=True, timeout=40)
+    subprocess.run(cmd+[uid], check=True, timeout=90)
     assert len(json.loads(path.with_suffix(".reply").read_text())["notes"])==2
 assert (directory/"0004/song.mid").read_bytes()==(directory/"0005/song.mid").read_bytes()
 print("Portable score round trip verified")

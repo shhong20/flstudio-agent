@@ -8,3 +8,9 @@ __pycache__/
 .DS_Store
 .songs/
 build/
+worker/
+dist/
+*.spec
+*.studio
+*.pcm
+*.raw

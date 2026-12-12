@@ -9,7 +9,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
@@ -21,18 +21,27 @@ jobs:
           python-version: '3.12'
       - run: cmake -S plugin -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release --target StudioAgent_VST3 StudioAgent_Standalone --parallel 3
+      - run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - run: python freeze.py
       - shell: bash
         run: |
           chmod +x Install.command
           cp -R build/StudioAgent_artefacts/Release/Standalone Standalone
-          tar -czf StudioAgent.tar.gz Standalone setup_studio.py Install.command Install.cmd README.md launch.py studio.py song.py agent.py install.py score.py mastering.py workstation.py mix.py conductor.py preview.py requirements.txt -C build/StudioAgent_artefacts/Release/VST3 "Studio Agent.vst3"
+          tar -czf StudioAgent.tar.gz worker Standalone setup_studio.py Install.command Install.cmd README.md launch.py studio.py song.py agent.py install.py score.py mastering.py workstation.py mix.py conductor.py preview.py requirements.txt -C build/StudioAgent_artefacts/Release/VST3 "Studio Agent.vst3"
           mkdir bundle
           tar -xzf StudioAgent.tar.gz -C bundle
-      - run: python bundle/setup_studio.py
+      - if: runner.os == 'Windows'
+        run: ./bundle/worker/studio-worker.exe --install
+      - if: runner.os == 'macOS'
+        run: ./bundle/Install.command
       - run: python smoke_bundle.py
       - run: python -m pip install pedalboard numpy
       - run: python host_test.py
+      - shell: bash
+        run: python -c "import hashlib; print(hashlib.file_digest(open('StudioAgent.tar.gz','rb'),'sha256').hexdigest(), ' StudioAgent.tar.gz')" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: StudioAgent-${{ matrix.os }}
-          path: StudioAgent.tar.gz
+          path: |
+            StudioAgent.tar.gz
+            SHA256SUMS

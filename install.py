@@ -6,7 +6,7 @@ import subprocess
 import sys
 import venv
 
-ROOT = Path(__file__).resolve().parent
+ROOT = (Path.home()/".flstudio-agent"/"runtime" if getattr(sys,"frozen",False) else Path(__file__).resolve().parent)
 BIN = ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin")
 PYTHON = BIN / ("python.exe" if os.name == "nt" else "python")
 BRIDGE = BIN / ("fl-studio-mcp.exe" if os.name == "nt" else "fl-studio-mcp")

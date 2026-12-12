@@ -212,6 +212,12 @@ class Editor final : public AudioProcessorEditor, private Timer {
     }
     ChildProcess worker, prefs;
     bool launch(ChildProcess& proc, String action) {
+       #if JUCE_WINDOWS
+        auto frozen = root.getSiblingFile("worker").getChildFile("studio-worker.exe");
+       #else
+        auto frozen = root.getSiblingFile("worker").getChildFile("studio-worker");
+       #endif
+        if (frozen.existsAsFile()) return proc.start(StringArray{frozen.getFullPathName(), action}, 0);
         auto runtime = root.getSiblingFile("runtime");
        #if JUCE_WINDOWS
         auto python = runtime.getChildFile(".venv/Scripts/python.exe");
@@ -225,6 +231,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
     File root = File::getSpecialLocation(File::userHomeDirectory).getChildFile(".flstudio-agent/inbox");
     File reply, midi;
     int ticks = 0;
+#include "Release.inc"
     void add(String line) {
         chat.moveCaretToEnd();
         chat.insertTextAtCaret(line + "\n\n");
@@ -232,14 +239,14 @@ class Editor final : public AudioProcessorEditor, private Timer {
     void submit(bool restoring = false, String mode = "compose") {
         auto text = prompt.getText().trim();
         if (!send.isEnabled() || capturing || worker.isRunning()) return;
-        if (dirty && mode!="edit") { add("Save or revert notes first."); return; }
+        if (dirty && mode!="edit") { add(ui("Save or revert notes first.","편집을 저장하거나 취소하세요.")); return; }
         if (mode == "edit") text="Save piano roll";
         if (mode == "load") text="Open score";
         if (mode == "master") text = "Auto mix";
         if (mode == "capture") text = "Capture 5s";
         if (mode == "apply") text = "Apply confirmed mix";
         if (restoring) {
-            if (version.getText().getIntValue() <= 0) { add("Enter a version number."); return; }
+            if (version.getText().getIntValue() <= 0) { add(ui("Enter a version number.","버전 번호를 입력하세요.")); return; }
             text = "Restore v" + version.getText();
         } else if (text.isEmpty()) return;
         auto id = Uuid().toString();
@@ -283,11 +290,11 @@ class Editor final : public AudioProcessorEditor, private Timer {
         }
         if (!launch(worker, id)) {
             root.getChildFile(id + ".request").deleteFile();
-            add("Run the v0.9 installer first."); return;
+            add("Run the v1.0 RC1 installer first."); return;
         }
         agent.silence();
 
-        status.setText("Starting ...", dontSendNotification);
+        status.setText(ui("Starting ...","처리 중 ..."), dontSendNotification);
         add("You   /   " + text);
         prompt.clear();
         remember.setToggleState(false, dontSendNotification);
@@ -328,6 +335,11 @@ class Editor final : public AudioProcessorEditor, private Timer {
             original=notes.clone();
             base=int(result["base"]);
             if(!dirty) offset=0;
+            if (dirty || sourceFile==draft()) {
+                draft().deleteFile();
+                recover.setEnabled(false);
+            }
+            sourceFile=File();
             dirty=false;
             selected=-1;
             bars = jlimit(1, 64, int(result["bars"]));
@@ -367,7 +379,7 @@ public:
         ref.onClick = [this] {
             if (reference.existsAsFile()) {
                 reference = File();
-                ref.setButtonText("Ref WAV");
+                ref.setButtonText(ui("Ref WAV","참조 WAV"));
                 add("Reference cleared."); return;
             }
             chooser = std::make_unique<FileChooser>("Reference WAV",File(),"*.wav");
@@ -375,7 +387,7 @@ public:
                 [this](const FileChooser& fc) {
                     reference = fc.getResult();
                     if (reference.existsAsFile()) {
-                        ref.setButtonText("Clear ref");
+                        ref.setButtonText(ui("Clear ref","참조 해제"));
                         add("Reference: " + reference.getFileName());
                     }
                 });
@@ -411,7 +423,7 @@ public:
         chat.setReadOnly(true);
         auto history = root.getSiblingFile("sessions").getChildFile(agent.session).getChildFile("chat.txt");
         if (history.existsAsFile()) chat.setText(history.loadFileAsString().getLastCharacters(12000), false);
-        add("Compose music or use Mix plan for a loaded effect.");
+
         prompt.setInputRestrictions(1000);
         prompt.setTextToShowWhenEmpty("Describe your arrangement...", Colours::lightgrey);
         prompt.onReturnKey = [this] { submit(); };
@@ -446,8 +458,10 @@ public:
         send.setColour(TextButton::buttonColourId, Colour(0xff006c60));
         send.onClick = [this] { submit(); };
         reveal.onClick = [this] { midi.revealToUser(); };
+        setupRelease();
+        add(ui("Compose music or preview an effect with Mix plan.","작곡으로 시작하거나 믹싱 제안으로 이펙트 변경을 미리 확인하세요."));
     }
-    ~Editor() override { agent.cancelCapture(); agent.silence(); }
+    ~Editor() override { saveDraft(); agent.cancelCapture(); agent.silence(); }
     void paint(Graphics& g) override {
         g.fillAll(Colour(0xff111623));
         g.setColour(Colour(0xff76edce));
@@ -455,10 +469,12 @@ public:
         paintRoll(g);
         g.setFont(20.f);
         g.setColour(Colour(0xff76edce));
-        g.drawText("STUDIO AGENT   /   0.9", 20, 10, 280, 40, Justification::centredLeft);
+        g.drawText("STUDIO  /  1.0 RC1", 20, 10, 164, 40, Justification::centredLeft);
     }
     void resized() override {
         layoutRoll();
+        language.setBounds(185,15,78,30);
+        recover.setBounds(780,55,127,33);
         provider.setBounds(276, 15, 116, 30);
         settings.setBounds(402, 15, 90, 30);
         reveal.setBounds(500, 15, 100, 30);
@@ -466,10 +482,10 @@ public:
         project.setBounds(340, 58, 100, 30);
         version.setBounds(449, 58, 56, 30);
         restore.setBounds(510, 58, 82, 30);
-        play.setBounds(605, 58, 108, 30);
-        stop.setBounds(720, 58, 76, 30);
-        smooth.setBounds(807, 58, 100, 30);
-        for (int i = 0; i < 4; ++i) tracks[i].setBounds(20+175*i, 101, 170, 34);
+        play.setBounds(605, 58, 97, 30);
+        stop.setBounds(710, 58, 64, 30);
+        smooth.setBounds(740, 101, 128, 30);
+        for (int i = 0; i < 4; ++i) tracks[i].setBounds(20+140*i, 101, 137, 34);
         meter.setBounds(20, 418, 585, 28);
         input.setBounds(610, 418, 300, 28);
         loop.setBounds(602, 14, 92, 32);
@@ -477,7 +493,7 @@ public:
         recall.setBounds(806, 14, 112, 32);
         chat.setBounds(20, 450, 890, 154);
         status.setBounds(20, 606, 890, 32);
-        review.setBounds(730, 101, 148, 34);
+        review.setBounds(595, 101, 144, 34);
         mix.setBounds(20, 703, 132, 32);
         apply.setBounds(163, 703, 110, 32);
         capture.setBounds(285, 703, 140, 32);
