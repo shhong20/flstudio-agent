@@ -69,3 +69,37 @@ class V7(unittest.TestCase):
                     plan(invalid,1,intent,.4)
             with self.assertRaises(ValueError):
                 plan(slots,0,intent,.4)
+
+class MixerTests(unittest.IsolatedAsyncioTestCase):
+    @patch("builtins.input",return_value="APPLY")
+    async def test_slot_change(self,answer):
+        from argparse import Namespace
+        from unittest.mock import AsyncMock
+        from mix import run
+        args=Namespace(track=2,slot=None,bridge="stub",intent="add_air",intensity=.4,apply=True)
+        state={"fl_get_project_state":{"bpm":90},"fl_plugin_list":{
+            "slots":[{"name":"Fruity Parametric EQ 2","slot":1}]}}
+        params={"fl_plugin_get_params":{"params":[]}}
+        changed=state | params | {"fl_plugin_list":{"slots":[]}}
+        with patch("mix.connect",new_callable=AsyncMock,side_effect=[state,params,changed]) as bridge:
+            with self.assertRaises(RuntimeError):
+                await run(args)
+            self.assertEqual(bridge.await_count,3)
+            self.assertTrue(all(not name.startswith("fl_apply") for call in bridge.await_args_list
+                                for name,_ in call.args[1]))
+
+    @patch("builtins.input",return_value="APPLY")
+    async def test_readback(self,answer):
+        from argparse import Namespace
+        from unittest.mock import AsyncMock
+        from mix import run
+        args=Namespace(track=2,slot=None,bridge="stub",intent="more_space",intensity=.4,apply=True)
+        state={"fl_get_project_state":{"bpm":90},"fl_plugin_list":{
+            "slots":[{"name":"Fruity Reeverb 2","slot":1}]}}
+        def params(v):
+            return {"fl_plugin_get_params":{"params":[{"i":3,"name":"Size","v":v}]}}
+        with patch("mix.connect",new_callable=AsyncMock,
+                   side_effect=[state,params(.2),state|params(.2),{},params(.4)]) as bridge:
+            await run(args)
+            self.assertEqual(bridge.await_args_list[3].args[1][0][0],"fl_apply_reverb_intent")
+            self.assertEqual(bridge.await_args_list[4].args[1][0][0],"fl_plugin_get_params")
