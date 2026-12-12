@@ -53,7 +53,7 @@ def analysis(samples):
     return dict(peak=db(np.abs(audio).max()), rms=db(np.sqrt(np.mean(audio**2))),
                 low=energy(0, 250), mid=energy(250, 2000), high=energy(2000, 12001))
 
-def piano_roll(midi):
+def piano_roll(midi, velocity=False):
     rows = []
     for track in midi.tracks[1:]:
         tick = 0
@@ -61,10 +61,10 @@ def piano_roll(midi):
         for m in track:
             tick += m.time
             if m.type == "note_on" and m.velocity:
-                starts[m.note] = tick
+                starts[m.note] = tick, m.velocity
             elif m.type in ("note_off", "note_on"):
-                begin = starts.pop(m.note)
+                begin, strength = starts.pop(m.note)
                 unit = 4 * midi.ticks_per_beat
                 rows.append([3 if m.channel == 9 else m.channel, begin/unit,
-                             (tick-begin)/unit, m.note])
+                             (tick-begin)/unit, m.note] + ([strength] if velocity else []))
     return rows

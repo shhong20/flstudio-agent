@@ -220,9 +220,10 @@ def project_defaults(state):
                 print(part, ch.get("index"), name)
     return round(tempo)
 
-def save(directory, song):
+def save(directory, song, midi=None):
     directory.mkdir(parents=True, exist_ok=True)
-    midi = render(song)
+    if midi is None:
+        midi = render(song)
     version = 1 + max((int(p.name) for p in directory.iterdir() if p.name.isdigit()), default=0)
     target = directory / f"{version:04d}"
     target.mkdir()

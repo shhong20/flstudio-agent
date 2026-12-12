@@ -68,14 +68,15 @@ def process(path, models, plugin=False):
     info = {}
     directory = None
     try:
-        if work.stat().st_size > 16384 or time.time() - work.stat().st_mtime > 120:
+        if work.stat().st_size > 2000000 or time.time() - work.stat().st_mtime > 120:
             raise ValueError("Expired or oversized request")
         request = json.loads(work.read_bytes())
         session = request["session"]
         if not re.fullmatch("[a-f0-9]{32}", session):
             raise ValueError("Invalid session")
         directory = path.parent.parent / "sessions" / session
-        if request.get("mode","compose") != "compose":
+        mode = request.get("mode","compose")
+        if mode not in ("compose","edit","load"):
             from workstation import handle
             info = handle(request,path,directory)
             message = info.pop("message")
@@ -87,13 +88,23 @@ def process(path, models, plugin=False):
             trace = []
             progress("Reading session")
             version = request.get("restore", 0)
-            if version:
+            from score import build, portable, load_score
+            rows = None
+            if mode == "load":
+                song,rows = load_score(Path(request["source"]))
+            elif mode == "edit":
+                source = directory / f"{int(request['base']):04d}" / "song.json"
+                song = Song.model_validate_json(source.read_bytes())
+                rows = request["notes"]
+            elif version:
                 if type(version) is not int or not 1 <= version <= 999999:
                     raise ValueError("Invalid version")
                 source = directory / f"{version:04d}" / "song.json"
                 if not source.exists():
                     raise ValueError("Version not found")
                 song = Song.model_validate_json(source.read_bytes())
+                if source.with_suffix(".studio").exists():
+                    song,rows = load_score(source.with_suffix(".studio"))
             else:
                 provider = request["provider"]
                 if provider not in ("offline", "openai", "anthropic", "ollama"):
@@ -134,13 +145,17 @@ def process(path, models, plugin=False):
                     song = smooth_melody(song, progress)
             progress("Rendering preview")
             from preview import stems, analysis, piano_roll
-            midi = render(song)
+            midi = build(song,rows)
             audio = stems(midi)
             metrics = analysis(audio.sum(axis=1))
-            info.update(notes=piano_roll(midi), bars=song.bars, metrics=metrics,
+            info.update(notes=piano_roll(midi,True), bars=song.bars, metrics=metrics,
                         analysis=("Mix   Peak {peak} dBFS   RMS {rms} dBFS   |   "
                                   "Low {low}%   Mid {mid}%   High {high}%").format(**metrics))
-            target = save(directory, song)
+            target = save(directory, song, midi)
+            info["base"] = int(target.name)
+            doc = target / "song.studio"
+            doc.write_text(json.dumps(portable(song,midi),separators=(",",":")),encoding="utf8")
+            shutil.copyfile(doc,path.with_suffix(".studio"))
             if trace:
                 (target / "agent.json").write_text(json.dumps(trace), encoding="utf8")
             if request.get("remember") and not version:

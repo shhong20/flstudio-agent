@@ -9,7 +9,7 @@ from datetime import datetime
 
 HERE = Path(__file__).resolve().parent
 FILES = ["launch.py", "studio.py", "song.py", "agent.py", "install.py",
-         "workstation.py", "mix.py", "conductor.py", "preview.py", "requirements.txt"]
+         "score.py", "mastering.py", "workstation.py", "mix.py", "conductor.py", "preview.py", "requirements.txt"]
 
 def main():
     parser = argparse.ArgumentParser()
@@ -28,7 +28,7 @@ def main():
     flags = ["--setup-fl"] if args.setup_fl else ["--with-bridge"] if args.with_bridge else []
     subprocess.run([sys.executable, str(runtime / "install.py"), *flags], check=True)
     python = runtime / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    subprocess.run([str(python), "-c", "import studio, preview, keyring, mcp"],
+    subprocess.run([str(python), "-c", "import studio, preview, score, mastering, soundfile, keyring, mcp"],
                    cwd=runtime, check=True)
     if not args.runtime_only:
         if sys.platform == "darwin":
@@ -54,7 +54,16 @@ def main():
         app = HERE / "Standalone" / ("Studio Agent.exe" if os.name == "nt" else "Studio Agent.app")
         if not app.exists():
             raise FileNotFoundError(app)
-        print("Launch standalone from", app)
+        apps = home / "Applications" if sys.platform=="darwin" else base.parent.parent / "Studio Agent"
+        apps.mkdir(parents=True,exist_ok=True)
+        destination = apps / app.name
+        if destination.exists():
+            destination.rename(apps / ("StudioAgent-" + datetime.now().strftime("%Y%m%d%H%M%S") + ".bak"))
+        if app.is_dir():
+            shutil.copytree(app,destination,symlinks=True)
+        else:
+            shutil.copy2(app,destination)
+        print("Launch standalone from", destination)
     print("Runtime installed in", runtime)
 
 if __name__ == "__main__":

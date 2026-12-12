@@ -12,7 +12,7 @@ import soundfile as sf
 from agent import BRIDGE, connect, ask
 from mix import plan, INTENTS
 from preview import stems, RATE
-from song import Song, render
+from mastering import features, finish, loudness, peak
 
 WORDS = {
     "remove_mud": ("먹먹", "탁한", "탁함", "저중역"),
@@ -104,7 +104,7 @@ def measure(audio, rate):
     freqs = np.fft.rfftfreq(4096,1/rate)
     def band(lo,hi):
         return round(float(100*energy[(freqs>=lo)&(freqs<hi)].sum()/max(1e-15,energy.sum())),1)
-    return dict(peak=round(float(20*np.log10(np.max(abs(audio)))),1),
+    return dict(lufs=loudness(audio,rate),dbtp=round(peak(audio),2),peak=round(float(20*np.log10(np.max(abs(audio)))),1),
                 rms=round(float(10*np.log10(np.mean(audio.astype(float)**2))),1),
                 low=band(0,250),mid=band(250,2000),high=band(2000,rate))
 
@@ -124,7 +124,9 @@ def report(req, path, directory):
         with sf.SoundFile(req["reference"]) as f:
             if f.channels not in (1,2) or not 8000<=f.samplerate<=192000:
                 raise ValueError("Use a mono or stereo reference WAV")
-            reference = measure(f.read(10*f.samplerate,always_2d=True),f.samplerate)
+            ref=f.read(10*f.samplerate,always_2d=True)
+            reference = measure(ref,f.samplerate)
+            ref_features=features(ref,f.samplerate)
     if req["mode"]=="capture":
         rate = req["rate"]
         raw = path.with_suffix(".raw")
@@ -135,22 +137,24 @@ def report(req, path, directory):
         versions = [p for p in directory.glob("*/song.json") if p.parent.name.isdigit()]
         if not versions:
             raise ValueError("Compose a song first")
-        song = Song.model_validate_json(max(versions,key=lambda p:int(p.parent.name)).read_bytes())
+        from mido import MidiFile
+        source = max(versions,key=lambda p:int(p.parent.name))
         rate = RATE
-        mix = stems(render(song))
+        mix = stems(MidiFile(source.with_suffix(".mid")))
         levels = np.sqrt(np.mean(mix**2,axis=0))
         gains = np.clip(np.array([.06,.052,.067,.05])/np.maximum(levels,.0001),.5,2)
         audio = (mix*gains).sum(axis=1,keepdims=True)
     before = measure(audio,rate)
-    target = min(-14,max(-22,reference["rms"])) if reference else -16
-    result = master(audio,target)
+    target = min(-12,max(-20,reference["lufs"])) if reference and reference["lufs"] is not None else -14
+    result = finish(audio,rate,target)
     after = measure(result,rate)
     sf.write(path.with_suffix(".wav"),result,rate,subtype="PCM_24")
     message = ("Local export | Input peak {peak} / RMS {rms} dBFS | L/M/H "
                "{low}/{mid}/{high}%").format(**before)
     if reference:
         message += " | Ref RMS {rms} / L/M/H {low}/{mid}/{high}%".format(**reference)
-    message += f" | Output RMS {after['rms']} dBFS"
+        message += " | Reference estimate: "+ref_features
+    message += f" | Output {after['lufs']} LUFS / {after['dbtp']} dBTP (est.)"
     if req.get("review"):
         try:
             provider = req["provider"]

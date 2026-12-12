@@ -1,8 +1,12 @@
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 using namespace juce;
 
 class Agent final : public AudioProcessor {
 public:
+    SpinLock scopeLock;
+    std::array<float,1024> ring{};
+    int head=0;
     SpinLock previewLock, recordLock;
     std::vector<float> recording;
     size_t written = 0;
@@ -71,6 +75,15 @@ public:
                         recording[written++] = buffer.getSample(0,i);
                         recording[written++] = buffer.getSample(buffer.getNumChannels()-1,i);
                         if (written == recording.size()) armed = false;
+                    }
+                }
+            }
+            {
+                SpinLock::ScopedTryLockType guard(scopeLock);
+                if(guard.isLocked()) {
+                    auto* left=buffer.getReadPointer(0);
+                    for(int i=jmax(0,count-1024);i<count;++i) {
+                        ring[head]=left[i]; head=(head+1)%1024;
                     }
                 }
             }
@@ -164,6 +177,7 @@ public:
     }
 };
 
+#include "Scope.h"
 class Editor final : public AudioProcessorEditor, private Timer {
     Agent& agent;
     TextEditor chat, prompt;
@@ -188,6 +202,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
     ToggleButton tracks[4], smooth{"Smooth"};
     var notes;
     int bars = 1;
+#include "Roll.inc"
     void updateMask() {
         int mask = 0;
         for (int i=0; i<4; ++i)
@@ -217,6 +232,9 @@ class Editor final : public AudioProcessorEditor, private Timer {
     void submit(bool restoring = false, String mode = "compose") {
         auto text = prompt.getText().trim();
         if (!send.isEnabled() || capturing || worker.isRunning()) return;
+        if (dirty && mode!="edit") { add("Save or revert notes first."); return; }
+        if (mode == "edit") text="Save piano roll";
+        if (mode == "load") text="Open score";
         if (mode == "master") text = "Auto mix";
         if (mode == "capture") text = "Capture 5s";
         if (mode == "apply") text = "Apply confirmed mix";
@@ -229,6 +247,11 @@ class Editor final : public AudioProcessorEditor, private Timer {
         var body(obj);
         obj->setProperty("session", agent.session);
         obj->setProperty("mode", mode);
+        if (mode=="edit") {
+            obj->setProperty("base",base);
+            obj->setProperty("notes",notes);
+        }
+        if (mode=="load") obj->setProperty("source",sourceFile.getFullPathName());
         obj->setProperty("review", review.getToggleState());
         if (mode == "master" || mode == "capture") review.setToggleState(false, dontSendNotification);
         obj->setProperty("ticket", ticket);
@@ -260,7 +283,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
         }
         if (!launch(worker, id)) {
             root.getChildFile(id + ".request").deleteFile();
-            add("Run the v0.8 installer first."); return;
+            add("Run the v0.9 installer first."); return;
         }
         agent.silence();
 
@@ -302,6 +325,11 @@ class Editor final : public AudioProcessorEditor, private Timer {
             reveal.setEnabled(midi.existsAsFile());
             play.setEnabled(midi.withFileExtension(".pcm").existsAsFile());
             notes = result["notes"];
+            original=notes.clone();
+            base=int(result["base"]);
+            if(!dirty) offset=0;
+            dirty=false;
+            selected=-1;
             bars = jlimit(1, 64, int(result["bars"]));
             meter.setText(result["analysis"].toString(), dontSendNotification);
             repaint();
@@ -325,8 +353,9 @@ class Editor final : public AudioProcessorEditor, private Timer {
         send.setEnabled(true);
     }
 public:
-    explicit Editor(Agent& a) : AudioProcessorEditor(a), agent(a), input(a) {
-        setSize(700, 734);
+    explicit Editor(Agent& a) : AudioProcessorEditor(a), agent(a), input(a), scope(a) {
+        setSize(930, 770);
+        initRoll();
         addAndMakeVisible(review);
         for (auto* b : {&mix, &apply, &capture, &master, &ref, &show}) addAndMakeVisible(*b);
         apply.setEnabled(false);
@@ -352,7 +381,7 @@ public:
                 });
         };
         capture.onClick = [this] {
-            if (!send.isEnabled() || capturing || worker.isRunning()) return;
+            if (dirty || !send.isEnabled() || capturing || worker.isRunning()) return;
             agent.silence();
             if (!agent.beginCapture()) { add("No active audio device."); return; }
             capturing=true; ticks=0;
@@ -423,71 +452,40 @@ public:
         g.fillAll(Colour(0xff111623));
         g.setColour(Colour(0xff76edce));
         g.setFont(20.0f);
-        g.setColour(Colour(0xff1c2538));
-        g.fillRect(20, 144, 660, 162);
-        for (int k=0; k<bars; k+=4) {
-            if ((k / 4) % 2 == 0) {
-                g.setColour(Colour(0xff222e45));
-                g.fillRect(20+660*k/bars, 144, 660*jmin(4,bars-k)/bars, 162);
-            }
-        }
-        g.setColour(Colour(0xff42506a));
-        for (int i = 0; i <= bars; ++i)
-            g.drawVerticalLine(20 + 660*i/bars, 144.f, 306.f);
-        g.setFont(11.0f);
-        g.setColour(Colour(0xffb5c7e2));
-        for (int bar=0; bar<bars; bar+=bars>24 ? 4 : 1)
-            g.drawText(String(bar+1), 23+660*bar/bars, 145, 24, 13, Justification::left);
+        paintRoll(g);
         g.setFont(20.f);
-        const Colour colours[] = {Colour(0xff63ddc1), Colour(0xffffb875),
-                                  Colour(0xffb09bff), Colour(0xff61b5fc)};
-        if (auto* rows = notes.getArray()) {
-            for (const auto& row : *rows) {
-                auto* n = row.getArray();
-                if (n == nullptr || n->size() != 4) continue;
-                int part = int((*n)[0]);
-                if (part < 0 || part > 3) continue;
-                auto alpha = tracks[part].getToggleState() ? 1.f : 0.12f;
-                g.setColour(colours[part].withAlpha(alpha));
-                float x = 20.f + 660.f * float((*n)[1]) / bars;
-                float y = 301.f - 2.f * (int((*n)[3]) - 30);
-                g.fillRect(x, jlimit(145.f, 302.f, y),
-                           jmax(1.f, 660.f * float((*n)[2]) / bars), 3.f);
-            }
-        }
-        g.setColour(Colour(0xff192d36));
-        g.fillRoundedRectangle(20.f, 340.f, 315.f, 32.f, 6.f);
         g.setColour(Colour(0xff76edce));
-        g.drawText("STUDIO AGENT   /   0.8", 20, 10, 280, 40, Justification::centredLeft);
+        g.drawText("STUDIO AGENT   /   0.9", 20, 10, 280, 40, Justification::centredLeft);
     }
     void resized() override {
+        layoutRoll();
         provider.setBounds(276, 15, 116, 30);
         settings.setBounds(402, 15, 90, 30);
         reveal.setBounds(500, 15, 100, 30);
-        model.setBounds(20, 58, 190, 30);
-        project.setBounds(215, 58, 100, 30);
-        version.setBounds(320, 58, 50, 30);
-        restore.setBounds(375, 58, 75, 30);
-        play.setBounds(455, 58, 80, 30);
-        stop.setBounds(540, 58, 60, 30);
-        smooth.setBounds(603, 58, 92, 30);
-        for (int i = 0; i < 4; ++i) tracks[i].setBounds(20+135*i, 101, 132, 34);
-        meter.setBounds(20, 308, 660, 30);
-        input.setBounds(20, 340, 318, 32);
-        loop.setBounds(348, 340, 92, 32);
-        remember.setBounds(444, 340, 120, 32);
-        recall.setBounds(566, 340, 112, 32);
-        chat.setBounds(20, 385, 660, 196);
-        status.setBounds(20, 584, 660, 36);
-        review.setBounds(565, 101, 115, 34);
-        mix.setBounds(20, 688, 105, 32);
-        apply.setBounds(130, 688, 85, 32);
-        capture.setBounds(220, 688, 110, 32);
-        ref.setBounds(335, 688, 110, 32);
-        master.setBounds(450, 688, 112, 32);
-        show.setBounds(567, 688, 113, 32);
-        prompt.setBounds(20, 630, 540, 42);
-        send.setBounds(570, 630, 110, 42);
+        model.setBounds(20, 58, 300, 30);
+        project.setBounds(340, 58, 100, 30);
+        version.setBounds(449, 58, 56, 30);
+        restore.setBounds(510, 58, 82, 30);
+        play.setBounds(605, 58, 108, 30);
+        stop.setBounds(720, 58, 76, 30);
+        smooth.setBounds(807, 58, 100, 30);
+        for (int i = 0; i < 4; ++i) tracks[i].setBounds(20+175*i, 101, 170, 34);
+        meter.setBounds(20, 418, 585, 28);
+        input.setBounds(610, 418, 300, 28);
+        loop.setBounds(602, 14, 92, 32);
+        remember.setBounds(696, 14, 120, 32);
+        recall.setBounds(806, 14, 112, 32);
+        chat.setBounds(20, 450, 890, 154);
+        status.setBounds(20, 606, 890, 32);
+        review.setBounds(730, 101, 148, 34);
+        mix.setBounds(20, 703, 132, 32);
+        apply.setBounds(163, 703, 110, 32);
+        capture.setBounds(285, 703, 140, 32);
+        ref.setBounds(437, 703, 140, 32);
+        master.setBounds(589, 703, 160, 32);
+        show.setBounds(761, 703, 149, 32);
+        prompt.setBounds(20, 642, 758, 42);
+        send.setBounds(790, 642, 120, 42);
     }
 };
 AudioProcessorEditor* Agent::createEditor() { return new Editor(*this); }

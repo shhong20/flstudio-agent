@@ -42,3 +42,12 @@ for mode in ("master", "capture"):
     assert path.with_suffix(".wav").read_bytes().startswith(b"RIFF")
     assert not path.with_suffix(".raw").exists()
     print(mode, "WAV export verified")
+for index,command in enumerate([dict(mode="edit",base=3,notes=[[0,0,.25,65,77],[1,0,.5,41,85]]),
+                                dict(mode="load",source=str(directory/"0004/song.studio"))]):
+    uid=uuid.uuid4().hex
+    path=inbox/(uid+".request")
+    path.write_text(json.dumps(dict(command,session=session)),encoding="utf8")
+    subprocess.run([str(python), "-I", str(runtime / "launch.py"), uid], check=True, timeout=40)
+    assert len(json.loads(path.with_suffix(".reply").read_text())["notes"])==2
+assert (directory/"0004/song.mid").read_bytes()==(directory/"0005/song.mid").read_bytes()
+print("Portable score round trip verified")
