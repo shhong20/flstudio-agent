@@ -1,4 +1,27 @@
-# FL Studio Agent · v0.2 개발판
+# FL Studio Agent · v0.3 개발판
+
+
+## v0.3 멀티트랙 작곡
+
+Python 3.12로 python install.py를 실행하고 .venv를 활성화하세요. 기존 설치도 mido 추가를 위해 갱신하세요. FL이나 API 키 없이 다음 두 명령을 차례로 실행할 수 있습니다.
+
+```sh
+python song.py dawn "감성적인 새벽 R&B 95BPM F minor 8마디"
+python song.py dawn "베이스만 빼줘"
+```
+
+현재 폴더의 .songs/dawn/0001/song.mid와 0002/song.mid를 FL Studio에서 열어 비교하세요. 각 버전의 song.json에 편곡 설정을 저장합니다. 같은 세션은 마지막 설정에서 이어지며 원문 대화와 외부에서 수정한 MIDI는 불러오지 않습니다. 기존 버전은 유지됩니다.
+
+- 기본값은 F minor, 86 BPM, 8마디입니다. 오프라인 입력은 R&B, EDM, 힙합, 발라드, BPM, 1~64마디, C major나 F# minor 같은 조성, 피아노·베이스·멜로디·드럼 추가와 제외를 인식합니다. 인식하지 못한 수식어는 무시할 수 있으니 출력 설정을 확인하세요. 장르를 바꾸면 별도 지정이 없는 한 장르 기본 템포가 적용됩니다.
+- 모델 사용 시 요청과 직전 편곡 설정을 선택한 공급자에게 보내 변경할 필드를 받습니다. 리듬과 화성은 로컬 규칙으로 생성합니다. variation 0~3으로 멜로디 음 순서를 바꿉니다. Ollama는 로컬 11434 포트에 설치된 모델을 사용합니다. MODEL_ID는 실제 모델 이름으로 바꾸세요.
+- --project 옵션은 FL 프로젝트의 BPM을 반올림해 우선 적용하고 채널명으로 악기 후보를 표시합니다. 프로젝트 정보는 로컬에서 처리합니다. 생성한 MIDI의 악기 배정과 가져오기는 수동입니다. 이 명령은 FL에 쓰지 않습니다.
+
+```sh
+python song.py dawn "멜로디를 다른 변형으로 바꿔줘" --provider openai --model MODEL_ID
+python song.py dawn "발라드로 바꾸고 드럼은 빼줘" --provider anthropic --model MODEL_ID
+python song.py dawn "베이스를 추가해줘" --provider ollama --model MODEL_ID
+python song.py dawn "16마디" --project
+```
 
 한국어 요청을 GPT 또는 Claude로 해석하고 로컬 MCP 브리지로 FL Studio를 조작하는 Python CLI입니다. 피아노롤 입력, 프로젝트 조회, 믹서와 채널 제어, 드럼 편집, 템포와 재생 제어를 지원합니다. VST3/AU 채팅 UI와 프로젝트 기반 대화, 자동 믹싱은 후속 개발 대상입니다.
 

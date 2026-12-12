@@ -111,10 +111,17 @@ def generate(provider, model, prompt):
         "Mix and drums require explicit numeric channel or track IDs, never guess. "
         "Volume is absolute normalized 0..1. Drum grid replaces 16 steps, x hit, . rest. "
         "Schema: " + json.dumps(Plan.model_json_schema()))
+    return Plan.model_validate_json(ask(provider, model, prompt, instruction))
+
+def ask(provider, model, prompt, instruction):
     messages = [{"role": "user", "content": prompt}]
     headers = {"Content-Type": "application/json"}
     body = {"model": model, "messages": messages}
-    if provider == "openai":
+    if provider == "ollama":
+        url = "http://127.0.0.1:11434/api/chat"
+        messages.insert(0, {"role": "system", "content": instruction})
+        body.update(format="json", stream=False)
+    elif provider == "openai":
         url = "https://api.openai.com/v1/chat/completions"
         headers["Authorization"] = "Bearer " + os.environ["OPENAI_API_KEY"]
         messages.insert(0, {"role": "system", "content": instruction})
@@ -127,11 +134,13 @@ def generate(provider, model, prompt):
     request = urllib.request.Request(url, json.dumps(body).encode(), headers)
     with urllib.request.urlopen(request, timeout=90) as response:
         data = json.load(response)
-    if provider == "openai":
+    if provider == "ollama":
+        raw = data["message"]["content"]
+    elif provider == "openai":
         raw = data["choices"][0]["message"]["content"]
     else:
         raw = "".join(b["text"] for b in data["content"] if b["type"] == "text")
-    return Plan.model_validate_json(raw)
+    return raw
 
 HISTORY = Path.home() / ".flstudio-agent" / "history.jsonl"
 
@@ -161,13 +170,16 @@ async def execute(session, calls):
     ping = await invoke(session, "fl_ping", {})
     if not isinstance(ping, dict) or ping.get("status") != "READY":
         raise RuntimeError("Bridge is not ready. Follow the printed next step.")
+    results = {}
     for name, args in calls:
         write = not name.startswith("fl_get_")
         if write:
             log_event(name, "requested")
-        await invoke(session, name, args)
+        results[name] = await invoke(session, name, args)
         if write:
             log_event(name, "returned")
+
+    return results
 
 async def connect(command, calls):
     from mcp import ClientSession, StdioServerParameters
@@ -175,12 +187,12 @@ async def connect(command, calls):
     async with stdio_client(StdioServerParameters(command=command)) as streams:
         async with ClientSession(*streams) as session:
             await session.initialize()
-            await execute(session, calls)
+            return await execute(session, calls)
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("prompt", nargs="?")
-    parser.add_argument("--provider", choices=["openai", "anthropic"])
+    parser.add_argument("--provider", choices=["openai", "anthropic", "ollama"])
     parser.add_argument("--model")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true")
