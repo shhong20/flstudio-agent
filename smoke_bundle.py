@@ -17,7 +17,10 @@ for prompt, restore in [("8마디 R&B", 0), ("3~4마디 베이스 빼줘", 0), (
     path.write_text(json.dumps(dict(prompt=prompt, session=session, provider="offline",
                                     restore=restore)), encoding="utf8")
     subprocess.run([str(python), "-I", str(runtime / "launch.py"), uid], check=True, timeout=40)
-    print(path.with_suffix(".reply").read_text())
+    reply = json.loads(path.with_suffix(".reply").read_text())
+    print(reply["message"])
+    assert reply["notes"] and reply["metrics"]["peak"] < 0
+    assert path.with_suffix(".pcm").stat().st_size % 16 == 0
     assert path.with_suffix(".mid").read_bytes().startswith(b"MThd")
     assert path.with_suffix(".pcm").stat().st_size > 48000
 directory = root / "sessions" / session

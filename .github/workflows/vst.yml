@@ -29,6 +29,8 @@ jobs:
           tar -xzf StudioAgent.tar.gz -C bundle
       - run: python bundle/setup_studio.py
       - run: python smoke_bundle.py
+      - run: python -m pip install pedalboard numpy
+      - run: python host_test.py
       - uses: actions/upload-artifact@v4
         with:
           name: StudioAgent-${{ matrix.os }}

@@ -173,12 +173,18 @@ def render(song):
                     duration = (kicks + (16,))[i + 1] - step
                     note(step, min(duration, 6), pitch(degree) - 12, 88)
             elif part == "melody":
-                motif = (4, 2, 3, 0) if bar % 2 == 0 else (2, 4, 6, 4)
-                for i, step in enumerate((0, 3, 6, 10)):
+                motifs = {"rnb": ((4,2,3,0), (2,4,6,4), (0,3,6,10)),
+                          "hiphop": ((0,0,2,4), (4,2,0,2), (0,3,8,11)),
+                          "edm": ((0,4,7,4), (2,4,6,7), (2,6,10,14)),
+                          "ballad": ((2,4,3,2), (4,3,2,0), (0,4,8,12))}
+                phrase = motifs[song.style]
+                motif = phrase[bar % 2]
+                steps = phrase[2]
+                for i, step in enumerate(steps):
                     offset = motif[(i + song.variation) % 4]
                     if bar == song.bars - 1 and i == 3:
                         offset = 0
-                    note(step, (2, 2, 3, 5)[i], pitch(degree + offset) + 12, 84 - i * 4)
+                    note(step, min((steps+(16,))[i+1]-step, (2, 2, 3, 5)[i]), pitch(degree + offset) + 12, 84 - i * 4)
             else:
                 for step in kicks:
                     note(step, 1, 36, 103)

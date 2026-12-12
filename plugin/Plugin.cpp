@@ -5,10 +5,11 @@ class Agent final : public AudioProcessor {
 public:
     SpinLock previewLock;
     MemoryBlock audio;
+    std::atomic<int> parts{15};
     double cursor = -1, rate = 44100;
     void listen(File file) {
         MemoryBlock bytes;
-        if (!file.existsAsFile() || file.getSize() > 24000 * 4 * 65 ||
+        if (!file.existsAsFile() || file.getSize() > 24000 * 16 * 65 ||
             !file.loadFileAsData(bytes)) return;
         const SpinLock::ScopedLockType hold(previewLock);
         audio.swapWith(bytes);
@@ -33,11 +34,17 @@ public:
         const SpinLock::ScopedTryLockType hold(previewLock);
         if (!hold.isLocked() || cursor < 0 || rate <= 0 || isNonRealtime()) return;
         auto* samples = static_cast<const float*>(audio.getData());
-        const auto size = audio.getSize() / sizeof(float);
+        const auto size = audio.getSize() / (4 * sizeof(float));
+        const int mask = parts.load();
         for (int i = 0; i < buffer.getNumSamples(); ++i) {
             const auto k = static_cast<size_t>(cursor);
             if (k + 1 >= size) { cursor = -1; break; }
-            float x = samples[k] + (samples[k+1] - samples[k]) * float(cursor-k);
+            float x = 0;
+            for (int part = 0; part < 4; ++part) {
+                if ((mask & (1 << part)) == 0) continue;
+                auto at = k * 4 + part;
+                x += samples[at] + (samples[at+4] - samples[at]) * float(cursor-k);
+            }
             if (std::isfinite(x))
                 for (int c = 0; c < buffer.getNumChannels(); ++c)
                     buffer.addSample(c, i, jlimit(-0.4f, 0.4f, x));
@@ -94,7 +101,17 @@ class Editor final : public AudioProcessorEditor, private Timer {
     TextButton play{"Preview"}, stop{"Stop"}, settings{"API keys"}, restore{"Restore"};
     ToggleButton project{"FL tempo"};
     TextEditor model, version;
-    Label status;
+    Label status, meter;
+    ToggleButton tracks[4], smooth{"Smooth"};
+    var notes;
+    int bars = 1;
+    void updateMask() {
+        int mask = 0;
+        for (int i=0; i<4; ++i)
+            if (tracks[i].getToggleState()) mask |= (1 << i);
+        agent.parts.store(mask);
+        repaint();
+    }
     ChildProcess worker, prefs;
     bool launch(ChildProcess& proc, String action) {
         auto runtime = root.getSiblingFile("runtime");
@@ -130,6 +147,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
         obj->setProperty("model", model.getText().trim());
         obj->setProperty("project", project.getToggleState() && !restoring);
         obj->setProperty("restore", restoring ? version.getText().getIntValue() : 0);
+        obj->setProperty("smooth", smooth.getToggleState());
         auto temp = root.getChildFile(id + ".tmp");
         if (root.createDirectory().failed() || !temp.replaceWithText(JSON::toString(body))
             || !temp.moveFileTo(root.getChildFile(id + ".request"))) {
@@ -137,7 +155,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
         }
         if (!launch(worker, id)) {
             root.getChildFile(id + ".request").deleteFile();
-            add("Run the v0.5 installer first."); return;
+            add("Run the v0.6 installer first."); return;
         }
         agent.silence();
         if (midi.existsAsFile()) midi.withFileExtension(".pcm").deleteFile();
@@ -159,6 +177,10 @@ class Editor final : public AudioProcessorEditor, private Timer {
             reveal.source = midi;
             reveal.setEnabled(midi.existsAsFile());
             play.setEnabled(midi.withFileExtension(".pcm").existsAsFile());
+            notes = result["notes"];
+            bars = jlimit(1, 64, int(result["bars"]));
+            meter.setText(result["analysis"].toString(), dontSendNotification);
+            repaint();
             reply.deleteFile();
         } else if (++ticks < 240) {
             auto progress = reply.withFileExtension(".progress");
@@ -179,7 +201,17 @@ class Editor final : public AudioProcessorEditor, private Timer {
     }
 public:
     explicit Editor(Agent& a) : AudioProcessorEditor(a), agent(a) {
-        setSize(620, 530);
+        setSize(700, 650);
+        StringArray names{"Piano", "Bass", "Melody", "Drums"};
+        for (int i = 0; i < 4; ++i) {
+            auto& track = tracks[i];
+            track.setButtonText(names[i]);
+            addAndMakeVisible(track);
+            track.setToggleState((agent.parts.load() & (1<<i)) != 0, dontSendNotification);
+            track.onClick = [this] { updateMask(); };
+        }
+        addAndMakeVisible(meter);
+        addAndMakeVisible(smooth);
         for (auto* box : {&prompt, &chat}) {
             addAndMakeVisible(*box);
             box->setColour(TextEditor::backgroundColourId, Colour(0xff202635));
@@ -223,7 +255,29 @@ public:
         g.fillAll(Colour(0xff111623));
         g.setColour(Colour(0xff76edce));
         g.setFont(20.0f);
-        g.drawText("STUDIO AGENT   /   0.5", 20, 10, 280, 40, Justification::centredLeft);
+        g.setColour(Colour(0xff1c2538));
+        g.fillRect(20, 144, 660, 162);
+        g.setColour(Colour(0xff42506a));
+        for (int i = 0; i <= bars; ++i)
+            g.drawVerticalLine(20 + 660*i/bars, 144.f, 306.f);
+        const Colour colours[] = {Colour(0xff63ddc1), Colour(0xffffb875),
+                                  Colour(0xffb09bff), Colour(0xff61b5fc)};
+        if (auto* rows = notes.getArray()) {
+            for (const auto& row : *rows) {
+                auto* n = row.getArray();
+                if (n == nullptr || n->size() != 4) continue;
+                int part = int((*n)[0]);
+                if (part < 0 || part > 3) continue;
+                auto alpha = tracks[part].getToggleState() ? 1.f : 0.12f;
+                g.setColour(colours[part].withAlpha(alpha));
+                float x = 20.f + 660.f * float((*n)[1]) / bars;
+                float y = 301.f - 2.f * (int((*n)[3]) - 30);
+                g.fillRect(x, jlimit(145.f, 302.f, y),
+                           jmax(1.f, 660.f * float((*n)[2]) / bars), 3.f);
+            }
+        }
+        g.setColour(Colour(0xff76edce));
+        g.drawText("STUDIO AGENT   /   0.6", 20, 10, 280, 40, Justification::centredLeft);
     }
     void resized() override {
         provider.setBounds(276, 15, 116, 30);
@@ -235,10 +289,13 @@ public:
         restore.setBounds(375, 58, 75, 30);
         play.setBounds(455, 58, 80, 30);
         stop.setBounds(540, 58, 60, 30);
-        chat.setBounds(20, 102, 580, 319);
-        status.setBounds(20, 422, 580, 36);
-        prompt.setBounds(20, 468, 460, 42);
-        send.setBounds(490, 468, 110, 42);
+        smooth.setBounds(603, 58, 92, 30);
+        for (int i = 0; i < 4; ++i) tracks[i].setBounds(20+135*i, 101, 132, 34);
+        meter.setBounds(20, 308, 660, 30);
+        chat.setBounds(20, 344, 660, 196);
+        status.setBounds(20, 542, 660, 36);
+        prompt.setBounds(20, 588, 540, 42);
+        send.setBounds(570, 588, 110, 42);
     }
 };
 AudioProcessorEditor* Agent::createEditor() { return new Editor(*this); }

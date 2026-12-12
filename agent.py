@@ -51,7 +51,14 @@ class Grid(Strict):
     channel: int = Field(ge=0, le=999)
     pattern: str = Field(pattern=r"^[x.]{16}$")
 
+class Effect(Strict):
+    track: int = Field(ge=1, le=999)
+    slot: int = Field(ge=0, le=9)
+    param: int = Field(ge=0, le=65535)
+    value: float = Field(ge=0, le=1)
+
 class Plan(Strict):
+    effect: Effect | None = None
     mix: list[Mix] = Field(default_factory=list, max_length=16)
     drums: list[Grid] = Field(default_factory=list, max_length=8)
     bpm: int | None = Field(default=None, ge=30, le=300)
@@ -71,6 +78,8 @@ class Plan(Strict):
             raise ValueError("Duplicate drum channel")
         for grid in self.drums:
             result.append(("fl_set_step_grid", {**grid.model_dump(), "length": 16}))
+        if self.effect:
+            result.append(("fl_plugin_set_param", self.effect.model_dump()))
         if self.transport:
             result.append(("fl_" + self.transport, {}))
         if not result:
@@ -109,6 +118,7 @@ def generate(provider, model, prompt):
         "4/4, MIDI 60 = middle C, times in bars from zero. Only add requested actions. "
         "Do not set tempo or start playback unless requested. Unsupported request: {}. "
         "Mix and drums require explicit numeric channel or track IDs, never guess. "
+        "Effect needs explicit numeric non-master track, slot 0-9, parameter index, absolute 0..1 value. "
         "Volume is absolute normalized 0..1. Drum grid replaces 16 steps, x hit, . rest. "
         "Schema: " + json.dumps(Plan.model_json_schema()))
     return Plan.model_validate_json(ask(provider, model, prompt, instruction))
@@ -203,10 +213,15 @@ async def execute(session, calls):
         raise RuntimeError("Bridge is not ready. Follow the printed next step.")
     results = {}
     for name, args in calls:
-        write = not name.startswith("fl_get_")
+        write = not (name.startswith("fl_get_") or name in {
+            "fl_plugin_list", "fl_plugin_get_params", "fl_pattern_list"})
         if write:
             log_event(name, "requested")
         results[name] = await invoke(session, name, args)
+        if name == "fl_plugin_set_param" and not (
+                isinstance(results[name], dict) and results[name].get("verified") is True):
+            log_event(name, "unverified")
+            raise RuntimeError("Effect change unverified. Inspect the actual value in FL.")
         if write:
             log_event(name, "returned")
 
@@ -220,6 +235,15 @@ async def connect(command, calls):
             await session.initialize()
             return await execute(session, calls)
 
+async def inspect_fx(command, args):
+    state = await connect(command, [
+        ("fl_plugin_list", {"track": args["track"]}),
+        ("fl_plugin_get_params", {"track": args["track"], "slot": args["slot"]})])
+    candidates = [p for p in state["fl_plugin_get_params"]["params"] if p["i"] == args["param"]]
+    if len(candidates) != 1:
+        raise ValueError("Parameter missing or ambiguous")
+    return state["fl_plugin_list"], candidates[0]
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("prompt", nargs="?")
@@ -227,6 +251,7 @@ def main():
     parser.add_argument("--model")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true")
+    mode.add_argument("--fx", nargs=2, type=int, metavar=("TRACK", "SLOT"))
     mode.add_argument("--status", action="store_true")
     mode.add_argument("--history", action="store_true")
     mode.add_argument("--undo", action="store_true")
@@ -240,12 +265,20 @@ def main():
         parser.error("--root requires --compose")
     if args.prompt or args.provider or args.model:
         if not all((args.prompt, args.provider, args.model)) or any((
-                args.demo, args.status, args.history, args.undo, args.compose, args.drums)):
+                args.demo, args.status, args.history, args.undo, args.compose, args.drums, args.fx)):
             parser.error("Use --provider PROVIDER --model MODEL PROMPT alone")
         calls = generate(args.provider, args.model, args.prompt).calls()
+    elif args.fx:
+        track, slot = args.fx
+        if track < 1 or not 0 <= slot <= 9:
+            parser.error("Select a non-master track and slot 0..9")
+        return asyncio.run(connect(args.bridge, [
+            ("fl_plugin_list", {"track":track}),
+            ("fl_plugin_get_params", {"track":track, "slot":slot})]))
     elif args.status:
         return asyncio.run(connect(args.bridge, [(f"fl_get_{k}_state", {})
-                            for k in ("project", "channel", "mixer")]))
+                            for k in ("project", "channel", "mixer")] +
+                            [("fl_pattern_list", {}), ("fl_get_routing_all", {})]))
     elif args.history:
         if HISTORY.exists():
             print(HISTORY.read_text(encoding="utf8"))
@@ -267,7 +300,13 @@ def main():
         print("WARNING: Replaces steps 1-16 on the listed channels in the current pattern.")
     print(json.dumps(calls, indent=2))
     if args.apply:
+        fx = dict(calls).get("fl_plugin_set_param")
+        if fx:
+            before = asyncio.run(inspect_fx(args.bridge, fx))
+            print("Selected effect parameter", before[1], "target", fx["value"])
         if input("Check active project and piano roll. Type APPLY to proceed: ") == "APPLY":
+            if fx and before != asyncio.run(inspect_fx(args.bridge, fx)):
+                raise RuntimeError("Effect or parameter changed. Aborted.")
             asyncio.run(connect(args.bridge, calls))
         else:
             print("Cancelled")

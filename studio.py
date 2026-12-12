@@ -39,6 +39,24 @@ def arrange(prior, prompt, provider, model, progress, bpm=None):
                        "bars 1..64, key, and non-empty arrangement. Error type: "
                        + type(exc).__name__)
 
+def smooth_melody(song, progress):
+    """Audition alternatives as MIDI and penalize leaps larger than a fifth."""
+    def cost(candidate):
+        pitches = [m.note for t in render(candidate).tracks if t.name == "melody"
+                   for m in t if m.type == "note_on" and m.velocity]
+        return sum(abs(a-b) + 3*max(0, abs(a-b)-7) for a, b in zip(pitches,pitches[1:]))
+    best = song
+    score = cost(song)
+    for v in range(4):
+        if v == song.variation or not score:
+            continue
+        progress(f"Checking melody variation {v}")
+        candidate = song.model_copy(update={"variation": v})
+        current = cost(candidate)
+        if current < score:
+            best, score = candidate, current
+    return best
+
 def process(path, models, plugin=False):
     if not re.fullmatch("[a-f0-9]{32}", path.stem) or path.is_symlink():
         return
@@ -47,6 +65,7 @@ def process(path, models, plugin=False):
         path.rename(work)
     except FileNotFoundError:
         return
+    info = {}
     try:
         if work.stat().st_size > 16384 or time.time() - work.stat().st_mtime > 120:
             raise ValueError("Expired or oversized request")
@@ -84,30 +103,45 @@ def process(path, models, plugin=False):
             bpm = None
             if request.get("project"):
                 progress("Reading FL Studio")
-                state = asyncio.run(connect(str(BRIDGE), READS))
+                state = asyncio.run(connect(str(BRIDGE), READS + [
+                    ("fl_pattern_list", {}), ("fl_get_routing_all", {})]))
+                info["project"] = {"patterns": state["fl_pattern_list"].get("total"),
+                                   "routes": state["fl_get_routing_all"].get("total")}
                 bpm = project_defaults(state)
                 prior.bpm = bpm
             song = arrange(prior, request["prompt"], provider, model, progress, bpm)
+            if request.get("smooth"):
+                song = smooth_melody(song, progress)
         progress("Rendering preview")
-        from preview import synth
-        audio = synth(render(song))
+        from preview import stems, analysis, piano_roll
+        midi = render(song)
+        audio = stems(midi)
+        metrics = analysis(audio.sum(axis=1))
+        info.update(notes=piano_roll(midi), bars=song.bars, metrics=metrics,
+                    analysis=("Mix   Peak {peak} dBFS   RMS {rms} dBFS   |   "
+                              "Low {low}%   Mid {mid}%   High {high}%").format(**metrics))
         target = save(directory, song)
         audio.tofile(path.with_suffix(".pcm"))
         shutil.copyfile(target / "song.mid", path.with_suffix(".mid"))
+        if "project" in info:
+            (target / "project.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf8")
         message = (f"v{target.name} | {song.style} | {song.key} {song.scale} | "
                    f"{song.bpm} BPM | {song.bars} bars | "
                    + ", ".join(t.name for t in render(song).tracks[1:])
                    + (" | arranged" if song.arranged else "")
                    + "".join(f" | {r.part} {r.start}-{r.end} {'on' if r.enabled else 'off'}"
                              for r in song.regions[-4:]))
+        if "project" in info:
+            message += " | FL patterns {patterns}, mixer tracks {routes}".format(**info["project"])
     except Exception as exc:
+        info = {}
         message = f"Error: {type(exc).__name__}. Check prompt, model and worker configuration."
         if type(exc) is ValueError:
             message = str(exc)
     finally:
         work.unlink(missing_ok=True)
     temp = path.with_suffix(".answer")
-    temp.write_text(json.dumps({"message": message}), encoding="utf8")
+    temp.write_text(json.dumps({"message": message, **info}), encoding="utf8")
     temp.replace(path.with_suffix(".reply"))
     path.with_suffix(".progress").unlink(missing_ok=True)
 

@@ -13,6 +13,9 @@ async def check():
                 "fl_stop": [], "fl_rollback_last_change": [],
                 "fl_set_step_grid": ["channel", "pattern", "length"],
                 "fl_write_piano_roll_notes": ["notes", "mode"]}
+    expected.update(fl_pattern_list=[], fl_get_routing_all=[], fl_plugin_list=["track"],
+                    fl_plugin_get_params=["track", "slot"],
+                    fl_plugin_set_param=["track", "slot", "param", "value"])
     for target, key in [("channel", "channel"), ("mixer", "track")]:
         for field in ["pan", "volume", "mute"]:
             expected[f"fl_set_{target}_{field}"] = [key, "state" if field == "mute" else "value"]
