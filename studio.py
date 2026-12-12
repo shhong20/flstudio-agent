@@ -1,0 +1,118 @@
+"""Local Studio Agent companion. No network unless a provider is enabled."""
+import argparse
+import asyncio
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+
+from agent import BRIDGE, Note, Plan, connect
+from song import PARTS, Song, render, revise, save
+
+ROOT = Path.home() / ".flstudio-agent"
+INBOX = ROOT / "inbox"
+READS = [(f"fl_get_{name}_state", {}) for name in ("project", "channel", "mixer")]
+
+def latest(directory):
+    files = [p for p in directory.glob("*/song.json") if p.parent.name.isdigit()]
+    if not files:
+        return Song()
+    return Song.model_validate_json(max(files, key=lambda p: int(p.parent.name)).read_bytes())
+
+def process(path, models):
+    if not re.fullmatch("[a-f0-9]{32}", path.stem) or path.is_symlink():
+        return
+    work = path.with_suffix(".work")
+    try:
+        path.rename(work)
+    except FileNotFoundError:
+        return
+    try:
+        if work.stat().st_size > 16384 or time.time() - work.stat().st_mtime > 120:
+            raise ValueError("Expired or oversized request")
+        request = json.loads(work.read_bytes())
+        session = request["session"]
+        if not re.fullmatch("[a-f0-9]{32}", session):
+            raise ValueError("Invalid session")
+        directory = path.parent.parent / "sessions" / session
+        provider = request["provider"]
+        if provider != "offline" and provider not in models:
+            raise ValueError("Provider disabled. Start worker with --" + provider + " MODEL")
+        song = revise(latest(directory), request["prompt"],
+                      None if provider == "offline" else provider, models.get(provider))
+        target = save(directory, song)
+        shutil.copyfile(target / "song.mid", path.with_suffix(".mid"))
+        message = (f"v{target.name} | {song.style} | {song.key} {song.scale} | "
+                   f"{song.bpm} BPM | {song.bars} bars | "
+                   + ", ".join(t.name for t in render(song).tracks[1:])
+                   + (" | arranged" if song.arranged else "")
+                   + "".join(f" | {r.part} {r.start}-{r.end} {'on' if r.enabled else 'off'}"
+                             for r in song.regions[-4:]))
+    except Exception as exc:
+        message = f"Error: {type(exc).__name__}. Check prompt, model and worker configuration."
+        if type(exc) is ValueError:
+            message = str(exc)
+    finally:
+        work.unlink(missing_ok=True)
+    temp = path.with_suffix(".answer")
+    temp.write_text(json.dumps({"message": message}), encoding="utf8")
+    temp.replace(path.with_suffix(".reply"))
+
+def plan_part(midi, part):
+    track = next((t for t in midi.tracks if t.name == part), None)
+    if track is None:
+        raise ValueError("Missing part")
+    pending, notes = {}, []
+    tick = 0
+    unit = 4 * midi.ticks_per_beat
+    for msg in track:
+        tick += msg.time
+        if msg.type == "note_on" and msg.velocity:
+            pending[msg.note] = tick, msg.velocity
+        elif msg.type in ("note_off", "note_on"):
+            start, velocity = pending.pop(msg.note)
+            notes.append(Note(pitch=msg.note, time_bars=start/unit,
+                              length_bars=(tick-start)/unit, velocity=velocity/127))
+    if pending or not notes:
+        raise ValueError("Invalid track")
+    return Plan(notes=notes)
+
+async def apply_part(command, midi, part):
+    calls = plan_part(midi, part).calls()
+    before = await connect(command, READS)
+    print(f"Append {len(calls[0][1]['notes'])} {part} notes to the OPEN piano roll. "
+          "Tempo remains unchanged. Verify instrument and empty pattern.")
+    if input("Type APPLY: ") != "APPLY":
+        return
+    # Recheck channel identities, not changing levels or transport position.
+    after = await connect(command, READS)
+    if (before["fl_get_channel_state"] != after["fl_get_channel_state"]
+            or before["fl_get_project_state"] != after["fl_get_project_state"]):
+        raise RuntimeError("Project or channel state changed. Aborted.")
+    await connect(command, calls)
+
+def main():
+    parser = argparse.ArgumentParser()
+    for key in ("openai", "anthropic", "ollama"):
+        parser.add_argument("--" + key, metavar="MODEL")
+    parser.add_argument("--apply-part", choices=PARTS)
+    parser.add_argument("--midi", type=Path)
+    parser.add_argument("--bridge", default=str(BRIDGE) if BRIDGE.exists() else "fl-studio-mcp")
+    args = parser.parse_args()
+    if args.apply_part or args.midi:
+        from mido import MidiFile
+        if not args.apply_part or not args.midi:
+            parser.error("Provide --apply-part and --midi together")
+        return asyncio.run(apply_part(args.bridge, MidiFile(args.midi), args.apply_part))
+    models = {p: getattr(args, p) for p in ("openai", "anthropic", "ollama") if getattr(args, p)}
+    ROOT.mkdir(mode=0o700, exist_ok=True)
+    INBOX.mkdir(mode=0o700, exist_ok=True)
+    print("Studio Agent ready:", INBOX, "offline", *models, flush=True)
+    while True:
+        for path in sorted(INBOX.glob("*.request")):
+            process(path, models)
+        time.sleep(0.3)
+
+if __name__ == "__main__":
+    main()

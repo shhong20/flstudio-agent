@@ -1,4 +1,45 @@
-# FL Studio Agent · v0.3 개발판
+# FL Studio Agent · v0.4 개발판
+
+JUCE 기반 Studio Agent VST3는 오디오를 그대로 통과시키는 믹서 효과입니다. 별도 Python 프로세스가 MIDI를 생성합니다. 플러그인 자체는 악기 소리를 내지 않습니다.
+
+## 플러그인으로 작곡하기
+
+1. Python 3.12에서 python install.py를 실행하고 아래 안내대로 .venv를 활성화하세요. MIDI 생성만 하면 FL 브리지는 필요 없습니다.
+2. [VST3 빌드](https://github.com/shhong20/flstudio-agent/actions/workflows/vst.yml)의 운영체제별 아티팩트를 내려받고 ZIP과 내부 tar.gz를 풀어 Studio Agent.vst3 폴더 전체를 복사합니다. Windows x64는 C:\Program Files\Common Files\VST3, macOS는 ~/Library/Audio/Plug-Ins/VST3를 사용하세요. macOS 빌드는 CI 러너의 기본 아키텍처입니다. 서명과 공증을 마친 배포판이 아니므로 시스템 정책으로 로드가 제한될 수 있습니다.
+3. python studio.py를 한 번 실행해 둡니다. FL Studio에서 플러그인을 다시 검색하고 믹서의 빈 효과 슬롯에 Studio Agent를 엽니다.
+4. offline으로 아래 요청을 한 줄씩 보내세요. Show MIDI를 누르면 최신 MIDI가 있는 폴더가 열립니다. FL Studio로 가져와 악기를 지정하세요.
+
+```text
+95 BPM F minor R&B 16마디 전체 편곡
+5마디부터 8마디까지 베이스만 빼줘
+7~8마디 베이스 추가
+```
+
+전체 편곡은 최소 4마디이며 인트로, 벌스, 후렴, 브릿지에 따라 악기와 진행이 바뀝니다. 구간 번호는 1부터 시작하며 양끝을 포함합니다. 오프라인 구간 수정은 파트 추가와 제외에 한정됩니다. 플러그인을 닫으면 화면의 대화는 사라집니다. FL 프로젝트에 저장된 세션 ID로 ~/.flstudio-agent/sessions 아래의 직전 설정을 이어갑니다. 복제한 인스턴스는 세션을 공유할 수 있습니다. 요청 처리 중에는 창을 열어 두세요.
+
+기본값은 오프라인입니다. 공급자를 활성화하려면 아래에서 사용할 옵션과 모델만 지정하고 플러그인의 선택 메뉴에서 고르세요. API 키는 터미널 환경 변수로 설정합니다. 같은 OS 계정의 다른 프로세스도 요청 폴더에 쓸 수 있으므로 신뢰하는 환경에서만 실행하고 작업 후 Ctrl+C로 종료하세요. 모델에는 프롬프트와 편곡 설정이 전송됩니다. MIDI와 이전 버전은 자동 삭제하지 않습니다.
+
+```sh
+python studio.py --openai MODEL_ID --anthropic MODEL_ID --ollama MODEL_ID
+```
+
+## 열린 피아노롤에 한 파트 추가
+
+아래 브리지 설치를 완료한 후 복사한 프로젝트에서 원하는 악기의 빈 피아노롤을 열고 MCP Apply를 먼저 실행하세요. 터미널에서 생성한 MIDI 경로를 지정하세요.
+
+```sh
+python studio.py --apply-part bass --midi ".songs/dawn/0001/song.mid"
+```
+
+프로젝트, 채널, 믹서를 읽은 후 APPLY를 입력하면 채널 상태를 재확인하고 한 파트를 추가합니다. piano, bass, melody, drums 중 하나를 선택합니다. 4/4, 최대 64마디, 파트당 512노트까지 지원합니다. 대상 창 전환이나 동일한 채널 구성의 프로젝트 교체는 감지하지 못할 수 있습니다. 기존 노트와 겹칠 수 있고 템포는 변경하지 않습니다. 드럼은 GM 음높이입니다.
+
+로컬 빌드는 CMake 3.22 이상, Git, C++17 컴파일러가 필요합니다. plugin/CMakeLists.txt의 JUCE 버전을 사용합니다.
+
+```sh
+cmake -S plugin -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target StudioAgent_VST3
+```
+
 
 
 ## v0.3 멀티트랙 작곡
