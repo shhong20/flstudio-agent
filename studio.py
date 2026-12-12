@@ -66,6 +66,7 @@ def process(path, models, plugin=False):
     except FileNotFoundError:
         return
     info = {}
+    directory = None
     try:
         if work.stat().st_size > 16384 or time.time() - work.stat().st_mtime > 120:
             raise ValueError("Expired or oversized request")
@@ -74,90 +75,95 @@ def process(path, models, plugin=False):
         if not re.fullmatch("[a-f0-9]{32}", session):
             raise ValueError("Invalid session")
         directory = path.parent.parent / "sessions" / session
-        def progress(text):
-            path.with_suffix(".progress").write_text(text, encoding="utf8")
-
-        profile = directory.parent.parent / "preferences.json"
-        trace = []
-        progress("Reading session")
-        version = request.get("restore", 0)
-        if version:
-            if type(version) is not int or not 1 <= version <= 999999:
-                raise ValueError("Invalid version")
-            source = directory / f"{version:04d}" / "song.json"
-            if not source.exists():
-                raise ValueError("Version not found")
-            song = Song.model_validate_json(source.read_bytes())
+        if request.get("mode","compose") != "compose":
+            from workstation import handle
+            info = handle(request,path,directory)
+            message = info.pop("message")
         else:
-            provider = request["provider"]
-            if provider not in ("offline", "openai", "anthropic", "ollama"):
-                raise ValueError("Unsupported provider")
-            model = request.get("model") if plugin else models.get(provider)
-            if provider != "offline" and not model:
-                raise ValueError("Provider disabled or model ID missing")
-            if plugin and provider in ("openai", "anthropic"):
-                import keyring
-                key = keyring.get_password("StudioAgent", provider)
-                if not key:
-                    raise ValueError("Set API key first")
-                os.environ[provider.upper()+"_API_KEY"] = key
-            prior = latest(directory)
-            if request.get("recall"):
-                if not profile.is_file():
-                    raise ValueError("No saved preferences")
-                prior = Song.model_validate(prior.model_dump() | json.loads(profile.read_bytes()))
-            bpm = None
-            if request.get("project"):
-                progress("Reading FL Studio")
-                state = asyncio.run(connect(str(BRIDGE), READS + [
-                    ("fl_pattern_list", {}), ("fl_get_routing_all", {})]))
-                info["project"] = {"patterns": state["fl_pattern_list"].get("total"),
-                                   "routes": state["fl_get_routing_all"].get("total")}
-                bpm = project_defaults(state)
-                prior.bpm = bpm
-            if request.get("agent"):
-                from conductor import conduct
-                summary = None
-                if bpm is not None:
-                    summary = dict(info["project"], bpm=bpm,
-                                   channels=len(state["fl_get_channel_state"].get("channels", [])))
-                song, trace = conduct(prior,request["prompt"],provider,model,progress,summary)
+            def progress(text):
+                path.with_suffix(".progress").write_text(text, encoding="utf8")
+    
+            profile = directory.parent.parent / "preferences.json"
+            trace = []
+            progress("Reading session")
+            version = request.get("restore", 0)
+            if version:
+                if type(version) is not int or not 1 <= version <= 999999:
+                    raise ValueError("Invalid version")
+                source = directory / f"{version:04d}" / "song.json"
+                if not source.exists():
+                    raise ValueError("Version not found")
+                song = Song.model_validate_json(source.read_bytes())
             else:
-                song = arrange(prior, request["prompt"], provider, model, progress, bpm)
-            if request.get("smooth") and not trace:
-                song = smooth_melody(song, progress)
-        progress("Rendering preview")
-        from preview import stems, analysis, piano_roll
-        midi = render(song)
-        audio = stems(midi)
-        metrics = analysis(audio.sum(axis=1))
-        info.update(notes=piano_roll(midi), bars=song.bars, metrics=metrics,
-                    analysis=("Mix   Peak {peak} dBFS   RMS {rms} dBFS   |   "
-                              "Low {low}%   Mid {mid}%   High {high}%").format(**metrics))
-        target = save(directory, song)
-        if trace:
-            (target / "agent.json").write_text(json.dumps(trace), encoding="utf8")
-        if request.get("remember") and not version:
-            prefs = song.model_dump(include={"style","bpm","scale","key","variation"})
-            temp_profile = profile.with_suffix("." + path.stem)
-            temp_profile.write_text(json.dumps(prefs), encoding="utf8")
-            temp_profile.replace(profile)
-        audio.tofile(path.with_suffix(".pcm"))
-        shutil.copyfile(target / "song.mid", path.with_suffix(".mid"))
-        if "project" in info:
-            (target / "project.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf8")
-        message = (f"v{target.name} | {song.style} | {song.key} {song.scale} | "
-                   f"{song.bpm} BPM | {song.bars} bars | "
-                   + ", ".join(t.name for t in render(song).tracks[1:])
-                   + (" | arranged" if song.arranged else "")
-                   + "".join(f" | {r.part} {r.start}-{r.end} {'on' if r.enabled else 'off'}"
-                             for r in song.regions[-4:]))
-        if trace:
-            message += f" | {len(trace)} calls, selected #{trace[-1]['selected']}"
-        if request.get("remember") and not version:
-            message += " | Preferences saved"
-        if "project" in info:
-            message += " | FL patterns {patterns}, mixer tracks {routes}".format(**info["project"])
+                provider = request["provider"]
+                if provider not in ("offline", "openai", "anthropic", "ollama"):
+                    raise ValueError("Unsupported provider")
+                model = request.get("model") if plugin else models.get(provider)
+                if provider != "offline" and not model:
+                    raise ValueError("Provider disabled or model ID missing")
+                if plugin and provider in ("openai", "anthropic"):
+                    import keyring
+                    key = keyring.get_password("StudioAgent", provider)
+                    if not key:
+                        raise ValueError("Set API key first")
+                    os.environ[provider.upper()+"_API_KEY"] = key
+                prior = latest(directory)
+                if request.get("recall"):
+                    if not profile.is_file():
+                        raise ValueError("No saved preferences")
+                    prior = Song.model_validate(prior.model_dump() | json.loads(profile.read_bytes()))
+                bpm = None
+                if request.get("project"):
+                    progress("Reading FL Studio")
+                    state = asyncio.run(connect(str(BRIDGE), READS + [
+                        ("fl_pattern_list", {}), ("fl_get_routing_all", {})]))
+                    info["project"] = {"patterns": state["fl_pattern_list"].get("total"),
+                                       "routes": state["fl_get_routing_all"].get("total")}
+                    bpm = project_defaults(state)
+                    prior.bpm = bpm
+                if request.get("agent"):
+                    from conductor import conduct
+                    summary = None
+                    if bpm is not None:
+                        summary = dict(info["project"], bpm=bpm,
+                                       channels=len(state["fl_get_channel_state"].get("channels", [])))
+                    song, trace = conduct(prior,request["prompt"],provider,model,progress,summary)
+                else:
+                    song = arrange(prior, request["prompt"], provider, model, progress, bpm)
+                if request.get("smooth") and not trace:
+                    song = smooth_melody(song, progress)
+            progress("Rendering preview")
+            from preview import stems, analysis, piano_roll
+            midi = render(song)
+            audio = stems(midi)
+            metrics = analysis(audio.sum(axis=1))
+            info.update(notes=piano_roll(midi), bars=song.bars, metrics=metrics,
+                        analysis=("Mix   Peak {peak} dBFS   RMS {rms} dBFS   |   "
+                                  "Low {low}%   Mid {mid}%   High {high}%").format(**metrics))
+            target = save(directory, song)
+            if trace:
+                (target / "agent.json").write_text(json.dumps(trace), encoding="utf8")
+            if request.get("remember") and not version:
+                prefs = song.model_dump(include={"style","bpm","scale","key","variation"})
+                temp_profile = profile.with_suffix("." + path.stem)
+                temp_profile.write_text(json.dumps(prefs), encoding="utf8")
+                temp_profile.replace(profile)
+            audio.tofile(path.with_suffix(".pcm"))
+            shutil.copyfile(target / "song.mid", path.with_suffix(".mid"))
+            if "project" in info:
+                (target / "project.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf8")
+            message = (f"v{target.name} | {song.style} | {song.key} {song.scale} | "
+                       f"{song.bpm} BPM | {song.bars} bars | "
+                       + ", ".join(t.name for t in render(song).tracks[1:])
+                       + (" | arranged" if song.arranged else "")
+                       + "".join(f" | {r.part} {r.start}-{r.end} {'on' if r.enabled else 'off'}"
+                                 for r in song.regions[-4:]))
+            if trace:
+                message += f" | {len(trace)} calls, selected #{trace[-1]['selected']}"
+            if request.get("remember") and not version:
+                message += " | Preferences saved"
+            if "project" in info:
+                message += " | FL patterns {patterns}, mixer tracks {routes}".format(**info["project"])
     except Exception as exc:
         info = {}
         message = f"Error: {type(exc).__name__}. Check prompt, model and worker configuration."
@@ -165,6 +171,12 @@ def process(path, models, plugin=False):
             message = str(exc)
     finally:
         work.unlink(missing_ok=True)
+        path.with_suffix(".raw").unlink(missing_ok=True)
+    if directory is not None:
+        directory.mkdir(parents=True,exist_ok=True)
+        history = directory / "chat.txt"
+        with history.open("a",encoding="utf8") as out:
+            out.write(f"You   /   {request.get('prompt','')}\nAgent   /   {message}\n\n")
     temp = path.with_suffix(".answer")
     temp.write_text(json.dumps({"message": message, **info}), encoding="utf8")
     temp.replace(path.with_suffix(".reply"))

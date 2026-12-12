@@ -9,7 +9,7 @@ from datetime import datetime
 
 HERE = Path(__file__).resolve().parent
 FILES = ["launch.py", "studio.py", "song.py", "agent.py", "install.py",
-         "mix.py", "conductor.py", "preview.py", "requirements.txt"]
+         "workstation.py", "mix.py", "conductor.py", "preview.py", "requirements.txt"]
 
 def main():
     parser = argparse.ArgumentParser()
@@ -51,6 +51,10 @@ def main():
                 backup.rename(dest)
             raise
         print("Scan plug-ins in", base)
+        app = HERE / "Standalone" / ("Studio Agent.exe" if os.name == "nt" else "Studio Agent.app")
+        if not app.exists():
+            raise FileNotFoundError(app)
+        print("Launch standalone from", app)
     print("Runtime installed in", runtime)
 
 if __name__ == "__main__":

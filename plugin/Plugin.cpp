@@ -3,7 +3,35 @@ using namespace juce;
 
 class Agent final : public AudioProcessor {
 public:
-    SpinLock previewLock;
+    SpinLock previewLock, recordLock;
+    std::vector<float> recording;
+    size_t written = 0;
+    int captureRate = 0;
+    bool armed = false;
+    bool beginCapture() {
+        int hz = roundToInt(getSampleRate());
+        if (hz < 8000 || hz > 192000) return false;
+        std::vector<float> data(size_t(hz)*10);
+        SpinLock::ScopedLockType guard(recordLock);
+        recording.swap(data);
+        captureRate = hz;
+        written = 0;
+        armed = true;
+        return true;
+    }
+    void cancelCapture() {
+        SpinLock::ScopedLockType guard(recordLock);
+        armed = false;
+        written = 0;
+    }
+    bool takeCapture(std::vector<float>& dest, int& hz) {
+        SpinLock::ScopedLockType guard(recordLock);
+        if (armed || written == 0 || written != recording.size()) return false;
+        recording.swap(dest);
+        hz = captureRate;
+        written = 0;
+        return true;
+    }
     MemoryBlock audio;
     std::atomic<int> parts{15};
     std::atomic<float> inputPeak{0}, inputRms{0};
@@ -35,6 +63,17 @@ public:
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override {
         const int count = buffer.getNumSamples();
         if (count > 0 && buffer.getNumChannels() > 0) {
+            {
+                SpinLock::ScopedTryLockType guard(recordLock);
+                if (guard.isLocked() && armed) {
+                    if (roundToInt(rate) != captureRate || isNonRealtime()) armed = false;
+                    for (int i=0; armed && i<count; ++i) {
+                        recording[written++] = buffer.getSample(0,i);
+                        recording[written++] = buffer.getSample(buffer.getNumChannels()-1,i);
+                        if (written == recording.size()) armed = false;
+                    }
+                }
+            }
             float power = 0.0f;
             for (int c = 0; c < buffer.getNumChannels(); ++c) {
                 auto level = buffer.getRMSLevel(c, 0, count);
@@ -135,6 +174,15 @@ class Editor final : public AudioProcessorEditor, private Timer {
     ToggleButton project{"FL tempo"};
     TextEditor model, version;
     Label status, meter;
+    TextButton mix{"Mix plan"}, apply{"Apply"}, capture{"Capture 5s"},
+               master{"Auto mix"}, ref{"Ref WAV"}, show{"Show WAV"};
+    ToggleButton review{"AI review"};
+    File reference, lastWav;
+    std::unique_ptr<FileChooser> chooser;
+    String ticket;
+    bool capturing = false;
+    std::vector<float> captured;
+    int sampleHz = 0;
     InputMeter input;
     ToggleButton loop{"Agent"}, remember{"Save taste"}, recall{"Use taste"};
     ToggleButton tracks[4], smooth{"Smooth"};
@@ -166,9 +214,12 @@ class Editor final : public AudioProcessorEditor, private Timer {
         chat.moveCaretToEnd();
         chat.insertTextAtCaret(line + "\n\n");
     }
-    void submit(bool restoring = false) {
+    void submit(bool restoring = false, String mode = "compose") {
         auto text = prompt.getText().trim();
-        if (!send.isEnabled()) return;
+        if (!send.isEnabled() || capturing || worker.isRunning()) return;
+        if (mode == "master") text = "Auto mix";
+        if (mode == "capture") text = "Capture 5s";
+        if (mode == "apply") text = "Apply confirmed mix";
         if (restoring) {
             if (version.getText().getIntValue() <= 0) { add("Enter a version number."); return; }
             text = "Restore v" + version.getText();
@@ -177,6 +228,22 @@ class Editor final : public AudioProcessorEditor, private Timer {
         auto* obj = new DynamicObject();
         var body(obj);
         obj->setProperty("session", agent.session);
+        obj->setProperty("mode", mode);
+        obj->setProperty("review", review.getToggleState());
+        if (mode == "master" || mode == "capture") review.setToggleState(false, dontSendNotification);
+        obj->setProperty("ticket", ticket);
+        obj->setProperty("rate", sampleHz);
+        if (reference.existsAsFile()) obj->setProperty("reference", reference.getFullPathName());
+        if (mode == "capture") {
+            root.createDirectory();
+            auto raw = root.getChildFile(id + ".raw");
+            if (!raw.replaceWithData(captured.data(),captured.size()*sizeof(float))) {
+                add("Capture save failed."); return;
+            }
+            captured.clear();
+        }
+        ticket.clear();
+        apply.setEnabled(false);
         obj->setProperty("prompt", text);
         obj->setProperty("provider", provider.getText());
         obj->setProperty("model", model.getText().trim());
@@ -193,27 +260,44 @@ class Editor final : public AudioProcessorEditor, private Timer {
         }
         if (!launch(worker, id)) {
             root.getChildFile(id + ".request").deleteFile();
-            add("Run the v0.7 installer first."); return;
+            add("Run the v0.8 installer first."); return;
         }
         agent.silence();
-        if (midi.existsAsFile()) midi.withFileExtension(".pcm").deleteFile();
-        play.setEnabled(false);
+
         status.setText("Starting ...", dontSendNotification);
         add("You   /   " + text);
         prompt.clear();
         remember.setToggleState(false, dontSendNotification);
         recall.setToggleState(false, dontSendNotification);
         send.setEnabled(false);
-        reveal.setEnabled(false);
         reply = root.getChildFile(id + ".reply");
         ticks = 0;
         startTimer(500);
     }
     void timerCallback() override {
+        if (capturing) {
+            if (agent.takeCapture(captured,sampleHz)) {
+                stopTimer(); capturing=false;
+                status.setText("", dontSendNotification);
+                submit(false, "capture");
+            } else if (++ticks >= 150) {
+                agent.cancelCapture(); capturing=false; stopTimer();
+                status.setText("No audio. Start live playback and try again.", dontSendNotification);
+            }
+            return;
+        }
         if (reply.existsAsFile()) {
             auto result = JSON::parse(reply.loadFileAsString());
             add("Agent   /   " + result["message"].toString());
-            midi = root.getChildFile(reply.getFileNameWithoutExtension() + ".mid");
+            ticket = result["ticket"].toString();
+            apply.setEnabled(ticket.isNotEmpty());
+            if (reply.withFileExtension(".wav").existsAsFile()) {
+                lastWav = reply.withFileExtension(".wav");
+                show.setEnabled(true);
+            }
+            if (reply.withFileExtension(".mid").existsAsFile()) {
+            if (midi.existsAsFile()) midi.withFileExtension(".pcm").deleteFile();
+            midi = reply.withFileExtension(".mid");
             reveal.source = midi;
             reveal.setEnabled(midi.existsAsFile());
             play.setEnabled(midi.withFileExtension(".pcm").existsAsFile());
@@ -221,6 +305,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
             bars = jlimit(1, 64, int(result["bars"]));
             meter.setText(result["analysis"].toString(), dontSendNotification);
             repaint();
+            }
             reply.deleteFile();
         } else if (++ticks < 240) {
             auto progress = reply.withFileExtension(".progress");
@@ -241,7 +326,39 @@ class Editor final : public AudioProcessorEditor, private Timer {
     }
 public:
     explicit Editor(Agent& a) : AudioProcessorEditor(a), agent(a), input(a) {
-        setSize(700, 694);
+        setSize(700, 734);
+        addAndMakeVisible(review);
+        for (auto* b : {&mix, &apply, &capture, &master, &ref, &show}) addAndMakeVisible(*b);
+        apply.setEnabled(false);
+        show.setEnabled(false);
+        mix.onClick = [this] { submit(false,"mix"); };
+        apply.onClick = [this] { if (ticket.isNotEmpty()) submit(false,"apply"); };
+        master.onClick = [this] { submit(false,"master"); };
+        show.onClick = [this] { lastWav.revealToUser(); };
+        ref.onClick = [this] {
+            if (reference.existsAsFile()) {
+                reference = File();
+                ref.setButtonText("Ref WAV");
+                add("Reference cleared."); return;
+            }
+            chooser = std::make_unique<FileChooser>("Reference WAV",File(),"*.wav");
+            chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                [this](const FileChooser& fc) {
+                    reference = fc.getResult();
+                    if (reference.existsAsFile()) {
+                        ref.setButtonText("Clear ref");
+                        add("Reference: " + reference.getFileName());
+                    }
+                });
+        };
+        capture.onClick = [this] {
+            if (!send.isEnabled() || capturing || worker.isRunning()) return;
+            agent.silence();
+            if (!agent.beginCapture()) { add("No active audio device."); return; }
+            capturing=true; ticks=0;
+            status.setText("Capturing input locally... Stop cancels.", dontSendNotification);
+            startTimer(100);
+        };
         addAndMakeVisible(input);
         for (auto* option : {&loop, &remember, &recall}) addAndMakeVisible(*option);
         loop.onClick = [this] { smooth.setEnabled(!loop.getToggleState()); };
@@ -263,7 +380,9 @@ public:
         }
         chat.setMultiLine(true);
         chat.setReadOnly(true);
-        add("Studio Agent   /   Try:  8 bars R&B 95 BPM F minor");
+        auto history = root.getSiblingFile("sessions").getChildFile(agent.session).getChildFile("chat.txt");
+        if (history.existsAsFile()) chat.setText(history.loadFileAsString().getLastCharacters(12000), false);
+        add("Compose music or use Mix plan for a loaded effect.");
         prompt.setInputRestrictions(1000);
         prompt.setTextToShowWhenEmpty("Describe your arrangement...", Colours::lightgrey);
         prompt.onReturnKey = [this] { submit(); };
@@ -281,7 +400,13 @@ public:
         model.setInputRestrictions(120);
         play.setEnabled(false);
         play.onClick = [this] { agent.listen(midi.withFileExtension(".pcm")); };
-        stop.onClick = [this] { agent.silence(); };
+        stop.onClick = [this] {
+            agent.silence();
+            if (capturing) {
+                stopTimer(); capturing=false; agent.cancelCapture();
+                status.setText("Capture cancelled.", dontSendNotification);
+            }
+        };
         restore.onClick = [this] { submit(true); };
         settings.onClick = [this] {
             if (!prefs.isRunning() && !launch(prefs, "settings")) add("Install runtime first.");
@@ -293,7 +418,7 @@ public:
         send.onClick = [this] { submit(); };
         reveal.onClick = [this] { midi.revealToUser(); };
     }
-    ~Editor() override { agent.silence(); }
+    ~Editor() override { agent.cancelCapture(); agent.silence(); }
     void paint(Graphics& g) override {
         g.fillAll(Colour(0xff111623));
         g.setColour(Colour(0xff76edce));
@@ -333,7 +458,7 @@ public:
         g.setColour(Colour(0xff192d36));
         g.fillRoundedRectangle(20.f, 340.f, 315.f, 32.f, 6.f);
         g.setColour(Colour(0xff76edce));
-        g.drawText("STUDIO AGENT   /   0.7", 20, 10, 280, 40, Justification::centredLeft);
+        g.drawText("STUDIO AGENT   /   0.8", 20, 10, 280, 40, Justification::centredLeft);
     }
     void resized() override {
         provider.setBounds(276, 15, 116, 30);
@@ -354,6 +479,13 @@ public:
         recall.setBounds(566, 340, 112, 32);
         chat.setBounds(20, 385, 660, 196);
         status.setBounds(20, 584, 660, 36);
+        review.setBounds(565, 101, 115, 34);
+        mix.setBounds(20, 688, 105, 32);
+        apply.setBounds(130, 688, 85, 32);
+        capture.setBounds(220, 688, 110, 32);
+        ref.setBounds(335, 688, 110, 32);
+        master.setBounds(450, 688, 112, 32);
+        show.setBounds(567, 688, 113, 32);
         prompt.setBounds(20, 630, 540, 42);
         send.setBounds(570, 630, 110, 42);
     }

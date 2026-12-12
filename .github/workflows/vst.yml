@@ -20,11 +20,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: cmake -S plugin -B build -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build --config Release --target StudioAgent_VST3 --parallel 3
+      - run: cmake --build build --config Release --target StudioAgent_VST3 StudioAgent_Standalone --parallel 3
       - shell: bash
         run: |
           chmod +x Install.command
-          tar -czf StudioAgent.tar.gz setup_studio.py Install.command Install.cmd README.md launch.py studio.py song.py agent.py install.py mix.py conductor.py preview.py requirements.txt -C build/StudioAgent_artefacts/Release/VST3 "Studio Agent.vst3"
+          cp -R build/StudioAgent_artefacts/Release/Standalone Standalone
+          tar -czf StudioAgent.tar.gz Standalone setup_studio.py Install.command Install.cmd README.md launch.py studio.py song.py agent.py install.py workstation.py mix.py conductor.py preview.py requirements.txt -C build/StudioAgent_artefacts/Release/VST3 "Studio Agent.vst3"
           mkdir bundle
           tar -xzf StudioAgent.tar.gz -C bundle
       - run: python bundle/setup_studio.py
