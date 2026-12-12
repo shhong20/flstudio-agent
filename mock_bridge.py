@@ -1,6 +1,10 @@
 from mcp.server.fastmcp import FastMCP
 
 server = FastMCP("test")
+@server.tool()
+def fl_ping() -> dict:
+    return {"status": "READY"}
+
 
 @server.tool()
 def fl_set_tempo(bpm: int) -> str:

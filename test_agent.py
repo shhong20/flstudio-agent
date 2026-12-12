@@ -39,7 +39,8 @@ class Tests(unittest.TestCase):
         ask.assert_called_once()
         bridge.assert_not_called()
 
-    def test_stdio(self):
+    @patch("agent.log_event")
+    def test_stdio(self, log):
         import sys
         from mcp import StdioServerParameters
         from unittest.mock import patch
@@ -48,3 +49,62 @@ class Tests(unittest.TestCase):
             asyncio.run(connect("mock", demo().calls()))
             with self.assertRaises(ExceptionGroup):
                 asyncio.run(connect("mock", [("unknown", {})]))
+
+class Extensions(unittest.TestCase):
+    def test_mix(self):
+        plan = Plan.model_validate({"mix": [
+            {"target": "channel", "index": 0, "mute": False},
+            {"target": "mixer", "index": 2, "pan": 0, "volume": 0.6}]})
+        self.assertEqual(plan.calls(), [
+            ("fl_set_channel_mute", {"channel": 0, "state": False}),
+            ("fl_set_mixer_volume", {"track": 2, "value": 0.6}),
+            ("fl_set_mixer_pan", {"track": 2, "value": 0})])
+
+    def test_master_and_invalid_grid(self):
+        grid = {"channel": 0, "pattern": "x..." * 4}
+        for obj in [{"mix": [{"target":"mixer","index":0,"mute":True}]},
+                    {"drums":[grid, grid]}, {"drums":[dict(grid, pattern="x")]}]:
+            with self.assertRaises(ValueError):
+                Plan.model_validate(obj).calls()
+
+    def test_composition(self):
+        from agent import compose
+        for root in range(36, 61):
+            for part in ("melody", "chords"):
+                plan = compose(root, part)
+                self.assertEqual(len(plan.notes), 16)
+                for note in plan.notes:
+                    self.assertIn((note.pitch-root)%12, [0,2,3,5,7,8,10])
+                    self.assertLessEqual(note.time_bars+note.length_bars, 4)
+
+    @patch("sys.stdout", new_callable=io.StringIO)
+    @patch("agent.connect")
+    def test_drum_preview(self, bridge, out):
+        with patch("sys.argv", ["agent.py","--drums","1","2","3"]):
+            main()
+        self.assertEqual(out.getvalue().count("fl_set_step_grid"), 3)
+        self.assertIn("WARNING", out.getvalue())
+        bridge.assert_not_called()
+
+    @patch("agent.log_event")
+    def test_not_ready_and_failure(self, log):
+        from agent import execute
+        from unittest.mock import AsyncMock, Mock
+        def response(data):
+            return Mock(isError=False, structuredContent=data)
+        for replies in [[response({"status":"OFFLINE"})],
+                        [response({"status":"READY"}), response({"ok":False})]]:
+            session = Mock(call_tool=AsyncMock(side_effect=replies))
+            with self.assertRaises(RuntimeError):
+                asyncio.run(execute(session, demo().calls()))
+            self.assertEqual(session.call_tool.await_count, len(replies))
+
+    def test_local_history(self):
+        import tempfile
+        from pathlib import Path
+        from agent import log_event
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "history.jsonl"
+            with patch("agent.HISTORY", path):
+                log_event("fl_set_tempo", "requested")
+                self.assertEqual(json.loads(path.read_text())["tool"], "fl_set_tempo")

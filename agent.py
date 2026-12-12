@@ -5,6 +5,9 @@ import json
 import os
 import urllib.request
 from typing import Literal
+from pathlib import Path
+from datetime import datetime, timezone
+from install import BRIDGE
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -23,7 +26,34 @@ class Note(Strict):
             raise ValueError("Note exceeds 64 bars")
         return self
 
+class Mix(Strict):
+    target: Literal["channel", "mixer"]
+    index: int = Field(ge=0, le=999)
+    volume: float | None = Field(default=None, ge=0, le=1)
+    pan: float | None = Field(default=None, ge=-1, le=1)
+    mute: bool | None = None
+
+    def calls(self):
+        key = "channel" if self.target == "channel" else "track"
+        if key == "track" and self.index == 0:
+            raise ValueError("Master edits disabled")
+        actions = []
+        for field in ("volume", "pan", "mute"):
+            value = getattr(self, field)
+            if value is not None:
+                args = {key: self.index, "state" if field == "mute" else "value": value}
+                actions.append((f"fl_set_{self.target}_{field}", args))
+        if not actions:
+            raise ValueError("Empty mix edit")
+        return actions
+
+class Grid(Strict):
+    channel: int = Field(ge=0, le=999)
+    pattern: str = Field(pattern=r"^[x.]{16}$")
+
 class Plan(Strict):
+    mix: list[Mix] = Field(default_factory=list, max_length=16)
+    drums: list[Grid] = Field(default_factory=list, max_length=8)
     bpm: int | None = Field(default=None, ge=30, le=300)
     notes: list[Note] = Field(default_factory=list, max_length=512)
     transport: Literal["play", "stop"] | None = None
@@ -35,6 +65,12 @@ class Plan(Strict):
         if self.notes:
             result.append(("fl_write_piano_roll_notes",
                            {"notes": self.model_dump()["notes"], "mode": "append"}))
+        for edit in self.mix:
+            result.extend(edit.calls())
+        if len({g.channel for g in self.drums}) != len(self.drums):
+            raise ValueError("Duplicate drum channel")
+        for grid in self.drums:
+            result.append(("fl_set_step_grid", {**grid.model_dump(), "length": 16}))
         if self.transport:
             result.append(("fl_" + self.transport, {}))
         if not result:
@@ -49,11 +85,31 @@ def demo():
         Note(pitch=p, time_bars=i, length_bars=0.94, velocity=0.68 if j else 0.77)
         for i, chord in enumerate(chords) for j, p in enumerate(chord)])
 
+def compose(root, part):
+    # Natural minor, i7 - VImaj7 - IIImaj7 - VII7
+    scale = [0, 2, 3, 5, 7, 8, 10]
+    def pitch(degree):
+        return root + 12 * (degree // 7) + scale[degree % 7]
+    notes = []
+    for bar, degree in enumerate([0, 5, 2, 6]):
+        if part == "chords":
+            for offset in (0, 2, 4, 6):
+                notes.append(Note(pitch=pitch(degree + offset), time_bars=bar,
+                                  length_bars=0.94, velocity=0.7))
+        else:
+            for beat, offset in enumerate([2, 4, 3, 0]):
+                notes.append(Note(pitch=pitch(degree + offset + 7),
+                                  time_bars=bar + beat / 4, length_bars=0.21,
+                                  velocity=0.78 if beat == 0 else 0.64))
+    return Plan(notes=notes)
+
 def generate(provider, model, prompt):
     instruction = (
         "Return ONLY a JSON object, no markdown. Compose for one open FL piano roll, "
         "4/4, MIDI 60 = middle C, times in bars from zero. Only add requested actions. "
         "Do not set tempo or start playback unless requested. Unsupported request: {}. "
+        "Mix and drums require explicit numeric channel or track IDs, never guess. "
+        "Volume is absolute normalized 0..1. Drum grid replaces 16 steps, x hit, . rest. "
         "Schema: " + json.dumps(Plan.model_json_schema()))
     messages = [{"role": "user", "content": prompt}]
     headers = {"Content-Type": "application/json"}
@@ -77,12 +133,41 @@ def generate(provider, model, prompt):
         raw = "".join(b["text"] for b in data["content"] if b["type"] == "text")
     return Plan.model_validate_json(raw)
 
+HISTORY = Path.home() / ".flstudio-agent" / "history.jsonl"
+
+def log_event(name, state):
+    HISTORY.parent.mkdir(exist_ok=True, mode=0o700)
+    with HISTORY.open("a", encoding="utf8") as out:
+        print(json.dumps({"time": datetime.now(timezone.utc).isoformat(),
+                          "tool": name, "state": state}), file=out)
+
+async def invoke(session, name, args):
+    result = await asyncio.wait_for(session.call_tool(name, args), timeout=60)
+    data = getattr(result, "structuredContent", None)
+    if data is None:
+        data = [getattr(item, "text", "") for item in result.content]
+        if len(data) == 1:
+            try:
+                data = json.loads(data[0])
+            except ValueError:
+                data = data[0]
+    print(name, json.dumps(data, ensure_ascii=False), flush=True)
+    if result.isError or (isinstance(data, dict) and
+                          (data.get("ok") is False or data.get("error"))):
+        raise RuntimeError(f"{name} failed. Check FL before retrying.")
+    return data
+
 async def execute(session, calls):
+    ping = await invoke(session, "fl_ping", {})
+    if not isinstance(ping, dict) or ping.get("status") != "READY":
+        raise RuntimeError("Bridge is not ready. Follow the printed next step.")
     for name, args in calls:
-        result = await session.call_tool(name, args)
-        print(name, result.content, flush=True)
-        if result.isError:
-            raise RuntimeError(f"{name} failed. Check FL before retrying.")
+        write = not name.startswith("fl_get_")
+        if write:
+            log_event(name, "requested")
+        await invoke(session, name, args)
+        if write:
+            log_event(name, "returned")
 
 async def connect(command, calls):
     from mcp import ClientSession, StdioServerParameters
@@ -97,17 +182,46 @@ def main():
     parser.add_argument("prompt", nargs="?")
     parser.add_argument("--provider", choices=["openai", "anthropic"])
     parser.add_argument("--model")
-    parser.add_argument("--demo", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--demo", action="store_true")
+    mode.add_argument("--status", action="store_true")
+    mode.add_argument("--history", action="store_true")
+    mode.add_argument("--undo", action="store_true")
+    mode.add_argument("--compose", choices=["chords", "melody"])
+    mode.add_argument("--drums", nargs=3, type=int, metavar=("KICK", "SNARE", "HAT"))
+    parser.add_argument("--root", type=int, choices=range(36, 61))
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--bridge", default="fl-studio-mcp")
+    parser.add_argument("--bridge", default=str(BRIDGE) if BRIDGE.exists() else "fl-studio-mcp")
     args = parser.parse_args()
-    if args.demo and not (args.prompt or args.provider or args.model):
-        plan = demo()
-    elif not args.demo and args.prompt and args.provider and args.model:
-        plan = generate(args.provider, args.model, args.prompt)
+    if args.root is not None and not args.compose:
+        parser.error("--root requires --compose")
+    if args.prompt or args.provider or args.model:
+        if not all((args.prompt, args.provider, args.model)) or any((
+                args.demo, args.status, args.history, args.undo, args.compose, args.drums)):
+            parser.error("Use --provider PROVIDER --model MODEL PROMPT alone")
+        calls = generate(args.provider, args.model, args.prompt).calls()
+    elif args.status:
+        return asyncio.run(connect(args.bridge, [(f"fl_get_{k}_state", {})
+                            for k in ("project", "channel", "mixer")]))
+    elif args.history:
+        if HISTORY.exists():
+            print(HISTORY.read_text(encoding="utf8"))
+        return
+    elif args.undo:
+        calls = [("fl_rollback_last_change", {})]
+        print("Roll back the bridge's latest eligible change, possibly from another client.")
+    elif args.drums:
+        patterns = ("x...x...x...x...", "....x.......x...", "x.x.x.x.x.x.x.x.")
+        calls = Plan(drums=[Grid(channel=i, pattern=p)
+                            for i, p in zip(args.drums, patterns)]).calls()
+    elif args.compose:
+        calls = compose(args.root or 53, args.compose).calls()
+    elif args.demo:
+        calls = demo().calls()
     else:
-        parser.error("Use --demo or --provider PROVIDER --model MODEL PROMPT")
-    calls = plan.calls()
+        parser.error("Select a mode. See --help")
+    if any(name == "fl_set_step_grid" for name, _ in calls):
+        print("WARNING: Replaces steps 1-16 on the listed channels in the current pattern.")
     print(json.dumps(calls, indent=2))
     if args.apply:
         if input("Check active project and piano roll. Type APPLY to proceed: ") == "APPLY":

@@ -1,6 +1,6 @@
-# FL Studio Agent · v0.1 개발판
+# FL Studio Agent · v0.2 개발판
 
-한국어 요청을 GPT 또는 Claude로 해석하고 로컬 MCP 브리지로 FL Studio를 조작하는 Python CLI입니다. 현재 한 번에 한 피아노롤에 노트 추가, 30~300 BPM 설정, 재생 및 정지를 지원합니다. VST3/AU 채팅 UI와 프로젝트 읽기, 자동 믹싱은 후속 개발 대상입니다.
+한국어 요청을 GPT 또는 Claude로 해석하고 로컬 MCP 브리지로 FL Studio를 조작하는 Python CLI입니다. 피아노롤 입력, 프로젝트 조회, 믹서와 채널 제어, 드럼 편집, 템포와 재생 제어를 지원합니다. VST3/AU 채팅 UI와 프로젝트 기반 대화, 자동 믹싱은 후속 개발 대상입니다.
 
 ## 미리보기
 
@@ -43,3 +43,30 @@ python agent.py --demo --apply
 ## 개발 범위
 
 Zierax/fl-studio-mcp도 비교했으며 현재는 명시적인 append 모드와 마디 단위 입력을 지원하는 rosasynthesiz 브리지만 연결합니다. 외부 코드 복사 없이 MCP 클라이언트로 연동합니다. CI는 모의 API와 로컬 테스트 서버로 검증합니다. 실제 FL Studio 및 유료 API 검증은 별도입니다.
+
+## v0.2 설치와 확인
+
+Git과 Python 3.12가 필요합니다. 기본 설치는 python install.py로 진행합니다. 브리지까지 설치하려면 FL을 닫고 아래 첫 명령을 실행합니다. 외부 브리지 [고정 버전](https://github.com/rosasynthesiz/flstudio-mcp/tree/8abde8096c82a08607c18cb7e953bd1e07e1439d)이 FL 사용자 설정에 컨트롤러를 설치합니다. 설정 변경 없이 브리지 패키지만 설치하려면 --with-bridge를 사용하세요.
+
+```sh
+python install.py --setup-fl
+python check_bridge.py
+```
+
+Windows는 loopMIDI에 FLStudioMCP RX와 FLStudioMCP TX 포트를 만들고 FL MIDI 설정에서 RX 입력을 Enable로 켜세요. Controller type은 FLStudioMCP로 설정하고 TX 출력과 포트 번호를 맞춥니다. macOS는 브리지 안내에 따라 가상 포트를 열고 FL을 실행하세요. 설치 후 위의 가상환경을 활성화하고 테스트 프로젝트에서 연결을 확인합니다.
+
+```sh
+python agent.py --status
+python agent.py --compose chords --root 53
+python agent.py --compose melody --root 53
+python agent.py --drums 0 1 2
+python agent.py --provider openai --model MODEL_ID "믹서 2번 팬을 -0.3으로 설정하고 채널 0번 음소거 해제"
+python agent.py --history
+python agent.py --undo
+```
+
+- --status는 연결 확인 후 프로젝트, 채널, 믹서 정보를 로컬에 표시합니다. 이 정보는 프롬프트에 자동으로 포함되지 않습니다. 채널 번호는 직접 지정하세요. 마스터 믹서 수정은 차단합니다.
+- --compose는 MIDI 근음 36~60을 기준으로 자연단음계 4마디를 생성합니다. 두 파트를 각각 원하는 악기 피아노롤에 적용하세요.
+- --drums는 킥, 스네어, 하이햇 순서입니다. 각 채널의 현재 패턴 첫 16스텝을 교체합니다. 빈 패턴에서 사용하세요.
+- 쓰기 명령은 --apply와 APPLY 입력이 필요합니다. --undo는 브리지가 보관한 마지막 복구 가능 작업 한 건에만 적용됩니다. 다른 클라이언트의 변경일 수도 있으며 노트 복구는 보장하지 않습니다.
+- ~/.flstudio-agent/history.jsonl에는 호출 시각, 도구명, 요청과 응답 여부만 남습니다. 복원용 백업이나 실제 FL 반영 증빙으로 사용할 수 없습니다.
