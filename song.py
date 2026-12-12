@@ -86,6 +86,9 @@ def revise(song, prompt, provider=None, model=None, progress=None):
         changes = json.loads(ask(provider, model, prompt, instruction, progress))
     else:
         changes = offline(prompt)
+    return edit(song, changes)
+
+def edit(song, changes):
     if not isinstance(changes, dict) or not changes:
         raise ValueError("No recognized edits. Specify style, BPM, bars, key or parts.")
     if "style" in changes and changes["style"] in STYLES and changes["style"] != song.style:

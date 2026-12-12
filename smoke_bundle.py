@@ -10,6 +10,7 @@ runtime = root / "runtime"
 inbox = root / "inbox"
 inbox.mkdir(exist_ok=True)
 python = runtime / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+subprocess.run([str(python), "-c", "import conductor, mix"], cwd=runtime, check=True)
 session = uuid.uuid4().hex
 for prompt, restore in [("8마디 R&B", 0), ("3~4마디 베이스 빼줘", 0), ("Restore", 1)]:
     uid = uuid.uuid4().hex

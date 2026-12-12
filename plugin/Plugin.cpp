@@ -6,6 +6,8 @@ public:
     SpinLock previewLock;
     MemoryBlock audio;
     std::atomic<int> parts{15};
+    std::atomic<float> inputPeak{0}, inputRms{0};
+    std::atomic<unsigned> inputFrame{0};
     double cursor = -1, rate = 44100;
     void listen(File file) {
         MemoryBlock bytes;
@@ -31,6 +33,17 @@ public:
     void prepareToPlay(double hz, int) override { rate = hz; }
     void releaseResources() override {}
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override {
+        const int count = buffer.getNumSamples();
+        if (count > 0 && buffer.getNumChannels() > 0) {
+            float power = 0.0f;
+            for (int c = 0; c < buffer.getNumChannels(); ++c) {
+                auto level = buffer.getRMSLevel(c, 0, count);
+                power += level * level;
+            }
+            inputPeak.store(buffer.getMagnitude(0, count));
+            inputRms.store(std::sqrt(power / buffer.getNumChannels()));
+            ++inputFrame;
+        }
         const SpinLock::ScopedTryLockType hold(previewLock);
         if (!hold.isLocked() || cursor < 0 || rate <= 0 || isNonRealtime()) return;
         auto* samples = static_cast<const float*>(audio.getData());
@@ -92,6 +105,26 @@ private:
     bool dragging = false;
 };
 
+class InputMeter final : public Label, private Timer {
+    Agent& processor;
+    unsigned frame = 0;
+    void timerCallback() override {
+        auto next = processor.inputFrame.load();
+        String label = "INPUT    idle";
+        if (next != frame) {
+            frame = next;
+            label = "INPUT    Peak " + Decibels::toString(Decibels::gainToDecibels(processor.inputPeak.load()), 1)
+                  + "    RMS " + Decibels::toString(Decibels::gainToDecibels(processor.inputRms.load()), 1);
+        }
+        setText(label, dontSendNotification);
+    }
+public:
+    explicit InputMeter(Agent& a) : processor(a) {
+        setColour(Label::textColourId, Colour(0xff76edce));
+        startTimerHz(10);
+    }
+};
+
 class Editor final : public AudioProcessorEditor, private Timer {
     Agent& agent;
     TextEditor chat, prompt;
@@ -102,6 +135,8 @@ class Editor final : public AudioProcessorEditor, private Timer {
     ToggleButton project{"FL tempo"};
     TextEditor model, version;
     Label status, meter;
+    InputMeter input;
+    ToggleButton loop{"Agent"}, remember{"Save taste"}, recall{"Use taste"};
     ToggleButton tracks[4], smooth{"Smooth"};
     var notes;
     int bars = 1;
@@ -148,6 +183,9 @@ class Editor final : public AudioProcessorEditor, private Timer {
         obj->setProperty("project", project.getToggleState() && !restoring);
         obj->setProperty("restore", restoring ? version.getText().getIntValue() : 0);
         obj->setProperty("smooth", smooth.getToggleState());
+        obj->setProperty("agent", loop.getToggleState());
+        obj->setProperty("remember", remember.getToggleState());
+        obj->setProperty("recall", recall.getToggleState());
         auto temp = root.getChildFile(id + ".tmp");
         if (root.createDirectory().failed() || !temp.replaceWithText(JSON::toString(body))
             || !temp.moveFileTo(root.getChildFile(id + ".request"))) {
@@ -155,7 +193,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
         }
         if (!launch(worker, id)) {
             root.getChildFile(id + ".request").deleteFile();
-            add("Run the v0.6 installer first."); return;
+            add("Run the v0.7 installer first."); return;
         }
         agent.silence();
         if (midi.existsAsFile()) midi.withFileExtension(".pcm").deleteFile();
@@ -163,6 +201,8 @@ class Editor final : public AudioProcessorEditor, private Timer {
         status.setText("Starting ...", dontSendNotification);
         add("You   /   " + text);
         prompt.clear();
+        remember.setToggleState(false, dontSendNotification);
+        recall.setToggleState(false, dontSendNotification);
         send.setEnabled(false);
         reveal.setEnabled(false);
         reply = root.getChildFile(id + ".reply");
@@ -200,8 +240,11 @@ class Editor final : public AudioProcessorEditor, private Timer {
         send.setEnabled(true);
     }
 public:
-    explicit Editor(Agent& a) : AudioProcessorEditor(a), agent(a) {
-        setSize(700, 650);
+    explicit Editor(Agent& a) : AudioProcessorEditor(a), agent(a), input(a) {
+        setSize(700, 694);
+        addAndMakeVisible(input);
+        for (auto* option : {&loop, &remember, &recall}) addAndMakeVisible(*option);
+        loop.onClick = [this] { smooth.setEnabled(!loop.getToggleState()); };
         StringArray names{"Piano", "Bass", "Melody", "Drums"};
         for (int i = 0; i < 4; ++i) {
             auto& track = tracks[i];
@@ -257,9 +300,20 @@ public:
         g.setFont(20.0f);
         g.setColour(Colour(0xff1c2538));
         g.fillRect(20, 144, 660, 162);
+        for (int k=0; k<bars; k+=4) {
+            if ((k / 4) % 2 == 0) {
+                g.setColour(Colour(0xff222e45));
+                g.fillRect(20+660*k/bars, 144, 660*jmin(4,bars-k)/bars, 162);
+            }
+        }
         g.setColour(Colour(0xff42506a));
         for (int i = 0; i <= bars; ++i)
             g.drawVerticalLine(20 + 660*i/bars, 144.f, 306.f);
+        g.setFont(11.0f);
+        g.setColour(Colour(0xffb5c7e2));
+        for (int bar=0; bar<bars; bar+=bars>24 ? 4 : 1)
+            g.drawText(String(bar+1), 23+660*bar/bars, 145, 24, 13, Justification::left);
+        g.setFont(20.f);
         const Colour colours[] = {Colour(0xff63ddc1), Colour(0xffffb875),
                                   Colour(0xffb09bff), Colour(0xff61b5fc)};
         if (auto* rows = notes.getArray()) {
@@ -276,8 +330,10 @@ public:
                            jmax(1.f, 660.f * float((*n)[2]) / bars), 3.f);
             }
         }
+        g.setColour(Colour(0xff192d36));
+        g.fillRoundedRectangle(20.f, 340.f, 315.f, 32.f, 6.f);
         g.setColour(Colour(0xff76edce));
-        g.drawText("STUDIO AGENT   /   0.6", 20, 10, 280, 40, Justification::centredLeft);
+        g.drawText("STUDIO AGENT   /   0.7", 20, 10, 280, 40, Justification::centredLeft);
     }
     void resized() override {
         provider.setBounds(276, 15, 116, 30);
@@ -292,10 +348,14 @@ public:
         smooth.setBounds(603, 58, 92, 30);
         for (int i = 0; i < 4; ++i) tracks[i].setBounds(20+135*i, 101, 132, 34);
         meter.setBounds(20, 308, 660, 30);
-        chat.setBounds(20, 344, 660, 196);
-        status.setBounds(20, 542, 660, 36);
-        prompt.setBounds(20, 588, 540, 42);
-        send.setBounds(570, 588, 110, 42);
+        input.setBounds(20, 340, 318, 32);
+        loop.setBounds(348, 340, 92, 32);
+        remember.setBounds(444, 340, 120, 32);
+        recall.setBounds(566, 340, 112, 32);
+        chat.setBounds(20, 385, 660, 196);
+        status.setBounds(20, 584, 660, 36);
+        prompt.setBounds(20, 630, 540, 42);
+        send.setBounds(570, 630, 110, 42);
     }
 };
 AudioProcessorEditor* Agent::createEditor() { return new Editor(*this); }

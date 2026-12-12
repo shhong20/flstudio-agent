@@ -9,7 +9,7 @@ from datetime import datetime
 
 HERE = Path(__file__).resolve().parent
 FILES = ["launch.py", "studio.py", "song.py", "agent.py", "install.py",
-         "preview.py", "requirements.txt"]
+         "mix.py", "conductor.py", "preview.py", "requirements.txt"]
 
 def main():
     parser = argparse.ArgumentParser()

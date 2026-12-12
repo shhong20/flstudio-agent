@@ -1,4 +1,25 @@
-# FL Studio Agent · v0.6 개발판
+# FL Studio Agent · v0.7 개발판
+
+## v0.7 작곡과 믹싱
+
+1. API keys로 키를 설정하고 OpenAI 또는 Anthropic의 도구 호출 지원 모델 ID를 입력하세요. Agent를 켠 뒤 원하는 편곡을 Compose로 요청합니다. 기본값은 꺼짐입니다.
+2. Agent는 audition으로 편곡을 합성하고 음표 수, Peak, RMS, 주파수별 에너지를 확인합니다. 원래 설정에서 출발하는 후보를 하나 더 만들거나 select로 선택합니다. 모델 요청은 최대 3회이며 각각 비용이 발생할 수 있습니다. 모드가 켜지면 Smooth 대신 모델이 선택합니다. 원본 오디오를 모델로 전송하지 않습니다.
+3. FL tempo를 함께 켜면 현재 BPM과 채널, 패턴, 라우팅 트랙 개수를 모델에 보내고 BPM을 고정합니다. 기존 요청 및 직전 편곡 설정도 모델로 전송됩니다. 세션의 버전 폴더에 agent.json으로 측정값과 선택 결과를 남깁니다.
+4. Save taste를 켜고 작곡하면 장르, BPM, 키, 음계, 멜로디 변형이 사용자 홈의 .flstudio-agent/preferences.json에 저장됩니다. Use taste로 다음 요청에 불러옵니다. 두 옵션은 한 번만 적용되며 기기 내 세션들이 같은 파일을 사용합니다. 파일을 삭제하면 초기화됩니다.
+5. INPUT은 미리듣기 합산 전의 플러그인 입력 신호입니다. 마지막 오디오 블록의 Peak와 RMS를 초당 10회 표시합니다. Mix 지표는 합성한 미리듣기의 측정값입니다.
+
+### 믹서 도구
+
+브리지 설정을 마치고 FL의 복사본 프로젝트를 재생한 상태에서 실행하세요. 설치된 런타임 폴더의 가상환경을 사용합니다. 다음은 트랙 2 예시입니다.
+
+```sh
+python mix.py 2
+python mix.py 2 --intent remove_mud --intensity 0.3
+python mix.py 2 --intent gentle_compression --slot 1
+python mix.py 2 --intent more_space --slot 2
+```
+
+채널 목록과 지정한 트랙에 로드된 슬롯, 레벨을 조회합니다. Fruity Parametric EQ 2, Fruity Limiter 또는 FabFilter Pro-C, Fruity Reeverb 2를 대상으로 동작합니다. 호환 슬롯이 여러 개면 --slot으로 지정하세요. 새 악기는 로드하지 않습니다. 적용하려면 --apply를 붙이고 제안 내용을 검토한 뒤 APPLY를 입력하세요. 적용 직전 프로젝트와 슬롯, 파라미터를 비교하고 적용 후 실제 변경된 항목과 레벨을 다시 읽습니다. DAW 편집은 작곡용 모델 도구와 분리되어 있습니다.
 
 ## v0.6 피아노롤과 분석
 

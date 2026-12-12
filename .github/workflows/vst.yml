@@ -24,7 +24,7 @@ jobs:
       - shell: bash
         run: |
           chmod +x Install.command
-          tar -czf StudioAgent.tar.gz setup_studio.py Install.command Install.cmd README.md launch.py studio.py song.py agent.py install.py preview.py requirements.txt -C build/StudioAgent_artefacts/Release/VST3 "Studio Agent.vst3"
+          tar -czf StudioAgent.tar.gz setup_studio.py Install.command Install.cmd README.md launch.py studio.py song.py agent.py install.py mix.py conductor.py preview.py requirements.txt -C build/StudioAgent_artefacts/Release/VST3 "Studio Agent.vst3"
           mkdir bundle
           tar -xzf StudioAgent.tar.gz -C bundle
       - run: python bundle/setup_studio.py

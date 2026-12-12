@@ -77,6 +77,8 @@ def process(path, models, plugin=False):
         def progress(text):
             path.with_suffix(".progress").write_text(text, encoding="utf8")
 
+        profile = directory.parent.parent / "preferences.json"
+        trace = []
         progress("Reading session")
         version = request.get("restore", 0)
         if version:
@@ -100,6 +102,10 @@ def process(path, models, plugin=False):
                     raise ValueError("Set API key first")
                 os.environ[provider.upper()+"_API_KEY"] = key
             prior = latest(directory)
+            if request.get("recall"):
+                if not profile.is_file():
+                    raise ValueError("No saved preferences")
+                prior = Song.model_validate(prior.model_dump() | json.loads(profile.read_bytes()))
             bpm = None
             if request.get("project"):
                 progress("Reading FL Studio")
@@ -109,8 +115,16 @@ def process(path, models, plugin=False):
                                    "routes": state["fl_get_routing_all"].get("total")}
                 bpm = project_defaults(state)
                 prior.bpm = bpm
-            song = arrange(prior, request["prompt"], provider, model, progress, bpm)
-            if request.get("smooth"):
+            if request.get("agent"):
+                from conductor import conduct
+                summary = None
+                if bpm is not None:
+                    summary = dict(info["project"], bpm=bpm,
+                                   channels=len(state["fl_get_channel_state"].get("channels", [])))
+                song, trace = conduct(prior,request["prompt"],provider,model,progress,summary)
+            else:
+                song = arrange(prior, request["prompt"], provider, model, progress, bpm)
+            if request.get("smooth") and not trace:
                 song = smooth_melody(song, progress)
         progress("Rendering preview")
         from preview import stems, analysis, piano_roll
@@ -121,6 +135,13 @@ def process(path, models, plugin=False):
                     analysis=("Mix   Peak {peak} dBFS   RMS {rms} dBFS   |   "
                               "Low {low}%   Mid {mid}%   High {high}%").format(**metrics))
         target = save(directory, song)
+        if trace:
+            (target / "agent.json").write_text(json.dumps(trace), encoding="utf8")
+        if request.get("remember") and not version:
+            prefs = song.model_dump(include={"style","bpm","scale","key","variation"})
+            temp_profile = profile.with_suffix("." + path.stem)
+            temp_profile.write_text(json.dumps(prefs), encoding="utf8")
+            temp_profile.replace(profile)
         audio.tofile(path.with_suffix(".pcm"))
         shutil.copyfile(target / "song.mid", path.with_suffix(".mid"))
         if "project" in info:
@@ -131,6 +152,10 @@ def process(path, models, plugin=False):
                    + (" | arranged" if song.arranged else "")
                    + "".join(f" | {r.part} {r.start}-{r.end} {'on' if r.enabled else 'off'}"
                              for r in song.regions[-4:]))
+        if trace:
+            message += f" | {len(trace)} calls, selected #{trace[-1]['selected']}"
+        if request.get("remember") and not version:
+            message += " | Preferences saved"
         if "project" in info:
             message += " | FL patterns {patterns}, mixer tracks {routes}".format(**info["project"])
     except Exception as exc:

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(StudioAgent VERSION 0.6.0 LANGUAGES C CXX)
+project(StudioAgent VERSION 0.7.0 LANGUAGES C CXX)
 include(FetchContent)
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 51a8a6d7aeae7326956d747737ccf1575e61e209)
 FetchContent_MakeAvailable(JUCE)

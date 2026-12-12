@@ -16,6 +16,9 @@ async def check():
     expected.update(fl_pattern_list=[], fl_get_routing_all=[], fl_plugin_list=["track"],
                     fl_plugin_get_params=["track", "slot"],
                     fl_plugin_set_param=["track", "slot", "param", "value"])
+    expected["fl_get_track_level"] = ["track"]
+    for kind in ("eq", "compression", "reverb"):
+        expected[f"fl_apply_{kind}_intent"] = ["track", "slot", "intent", "intensity"]
     for target, key in [("channel", "channel"), ("mixer", "track")]:
         for field in ["pan", "volume", "mute"]:
             expected[f"fl_set_{target}_{field}"] = [key, "state" if field == "mute" else "value"]
