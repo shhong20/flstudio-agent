@@ -3,6 +3,21 @@ using namespace juce;
 
 class Agent final : public AudioProcessor {
 public:
+    SpinLock previewLock;
+    MemoryBlock audio;
+    double cursor = -1, rate = 44100;
+    void listen(File file) {
+        MemoryBlock bytes;
+        if (!file.existsAsFile() || file.getSize() > 24000 * 4 * 65 ||
+            !file.loadFileAsData(bytes)) return;
+        const SpinLock::ScopedLockType hold(previewLock);
+        audio.swapWith(bytes);
+        cursor = 0;
+    }
+    void silence() {
+        const SpinLock::ScopedLockType hold(previewLock);
+        cursor = -1;
+    }
     String session = Uuid().toString();
     Agent() : AudioProcessor(BusesProperties().withInput("In", AudioChannelSet::stereo(), true)
                                               .withOutput("Out", AudioChannelSet::stereo(), true)) {}
@@ -12,9 +27,23 @@ public:
             && (b.getMainOutputChannelSet() == AudioChannelSet::stereo()
                 || b.getMainOutputChannelSet() == AudioChannelSet::mono());
     }
-    void prepareToPlay(double, int) override {}
+    void prepareToPlay(double hz, int) override { rate = hz; }
     void releaseResources() override {}
-    void processBlock(AudioBuffer<float>&, MidiBuffer&) override {}
+    void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override {
+        const SpinLock::ScopedTryLockType hold(previewLock);
+        if (!hold.isLocked() || cursor < 0 || rate <= 0 || isNonRealtime()) return;
+        auto* samples = static_cast<const float*>(audio.getData());
+        const auto size = audio.getSize() / sizeof(float);
+        for (int i = 0; i < buffer.getNumSamples(); ++i) {
+            const auto k = static_cast<size_t>(cursor);
+            if (k + 1 >= size) { cursor = -1; break; }
+            float x = samples[k] + (samples[k+1] - samples[k]) * float(cursor-k);
+            if (std::isfinite(x))
+                for (int c = 0; c < buffer.getNumChannels(); ++c)
+                    buffer.addSample(c, i, jlimit(-0.4f, 0.4f, x));
+            cursor += 24000.0 / rate;
+        }
+    }
     double getTailLengthSeconds() const override { return 0; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
@@ -41,6 +70,22 @@ class Editor final : public AudioProcessorEditor, private Timer {
     TextEditor chat, prompt;
     TextButton send{"Compose"}, reveal{"Show MIDI"};
     ComboBox provider;
+    TextButton play{"Preview"}, stop{"Stop"}, settings{"API keys"}, restore{"Restore"};
+    ToggleButton project{"FL tempo"};
+    TextEditor model, version;
+    Label status;
+    ChildProcess worker, prefs;
+    bool launch(ChildProcess& proc, String action) {
+        auto runtime = root.getSiblingFile("runtime");
+       #if JUCE_WINDOWS
+        auto python = runtime.getChildFile(".venv/Scripts/python.exe");
+       #else
+        auto python = runtime.getChildFile(".venv/bin/python");
+       #endif
+        if (!python.existsAsFile()) return false;
+        return proc.start(StringArray{python.getFullPathName(), "-I",
+            runtime.getChildFile("launch.py").getFullPathName(), action}, 0);
+    }
     File root = File::getSpecialLocation(File::userHomeDirectory).getChildFile(".flstudio-agent/inbox");
     File reply, midi;
     int ticks = 0;
@@ -48,20 +93,34 @@ class Editor final : public AudioProcessorEditor, private Timer {
         chat.moveCaretToEnd();
         chat.insertTextAtCaret(line + "\n\n");
     }
-    void submit() {
+    void submit(bool restoring = false) {
         auto text = prompt.getText().trim();
-        if (text.isEmpty() || !send.isEnabled()) return;
+        if (!send.isEnabled()) return;
+        if (restoring) {
+            if (version.getText().getIntValue() <= 0) { add("Enter a version number."); return; }
+            text = "Restore v" + version.getText();
+        } else if (text.isEmpty()) return;
         auto id = Uuid().toString();
         auto* obj = new DynamicObject();
         var body(obj);
         obj->setProperty("session", agent.session);
         obj->setProperty("prompt", text);
         obj->setProperty("provider", provider.getText());
+        obj->setProperty("model", model.getText().trim());
+        obj->setProperty("project", project.getToggleState() && !restoring);
+        obj->setProperty("restore", restoring ? version.getText().getIntValue() : 0);
         auto temp = root.getChildFile(id + ".tmp");
         if (root.createDirectory().failed() || !temp.replaceWithText(JSON::toString(body))
             || !temp.moveFileTo(root.getChildFile(id + ".request"))) {
             add("Cannot write request."); return;
         }
+        if (!launch(worker, id)) {
+            root.getChildFile(id + ".request").deleteFile();
+            add("Run the v0.5 installer first."); return;
+        }
+        agent.silence();
+        play.setEnabled(false);
+        status.setText("Starting ...", dontSendNotification);
         add("You   /   " + text);
         prompt.clear();
         send.setEnabled(false);
@@ -76,20 +135,28 @@ class Editor final : public AudioProcessorEditor, private Timer {
             add("Agent   /   " + result["message"].toString());
             midi = root.getChildFile(reply.getFileNameWithoutExtension() + ".mid");
             reveal.setEnabled(midi.existsAsFile());
+            play.setEnabled(midi.withFileExtension(".pcm").existsAsFile());
             reply.deleteFile();
         } else if (++ticks < 240) {
-            if (ticks == 8) add("Waiting for python studio.py ...");
+            auto progress = reply.withFileExtension(".progress");
+            if (progress.existsAsFile())
+                status.setText(progress.loadFileAsString().substring(0, 180), dontSendNotification);
+            if (ticks > 6 && !worker.isRunning()) {
+                add("Worker exited without reply. Check installation.");
+                stopTimer(); send.setEnabled(true); status.setText("", dontSendNotification);
+            }
             return;
         } else {
             root.getChildFile(reply.getFileNameWithoutExtension() + ".request").deleteFile();
             add("Timed out. Check worker before retrying.");
         }
+        status.setText("", dontSendNotification);
         stopTimer();
         send.setEnabled(true);
     }
 public:
     explicit Editor(Agent& a) : AudioProcessorEditor(a), agent(a) {
-        setSize(580, 440);
+        setSize(620, 530);
         for (auto* box : {&prompt, &chat}) {
             addAndMakeVisible(*box);
             box->setColour(TextEditor::backgroundColourId, Colour(0xff202635));
@@ -98,13 +165,29 @@ public:
         }
         chat.setMultiLine(true);
         chat.setReadOnly(true);
-        add("Studio Agent   /   Start python studio.py, then try:  8 bars R&B 95 BPM F minor");
+        add("Studio Agent   /   Try:  8 bars R&B 95 BPM F minor");
         prompt.setInputRestrictions(1000);
         prompt.setTextToShowWhenEmpty("Describe your arrangement...", Colours::lightgrey);
         prompt.onReturnKey = [this] { submit(); };
         addAndMakeVisible(provider);
         provider.addItemList({"offline", "openai", "anthropic", "ollama"}, 1);
         provider.setSelectedId(1);
+        for (auto* b : {&play, &stop, &settings, &restore}) addAndMakeVisible(*b);
+        addAndMakeVisible(status);
+        addAndMakeVisible(model);
+        addAndMakeVisible(version);
+        addAndMakeVisible(project);
+        version.setInputRestrictions(6, "0123456789");
+        version.setTextToShowWhenEmpty("v#", Colours::grey);
+        model.setTextToShowWhenEmpty("Model ID", Colours::grey);
+        model.setInputRestrictions(120);
+        play.setEnabled(false);
+        play.onClick = [this] { agent.listen(midi.withFileExtension(".pcm")); };
+        stop.onClick = [this] { agent.silence(); };
+        restore.onClick = [this] { submit(true); };
+        settings.onClick = [this] {
+            if (!prefs.isRunning() && !launch(prefs, "settings")) add("Install runtime first.");
+        };
         addAndMakeVisible(send);
         addAndMakeVisible(reveal);
         reveal.setEnabled(false);
@@ -112,18 +195,27 @@ public:
         send.onClick = [this] { submit(); };
         reveal.onClick = [this] { midi.revealToUser(); };
     }
+    ~Editor() override { agent.silence(); }
     void paint(Graphics& g) override {
         g.fillAll(Colour(0xff111623));
         g.setColour(Colour(0xff76edce));
         g.setFont(20.0f);
-        g.drawText("STUDIO AGENT   /   0.4", 20, 10, 280, 40, Justification::centredLeft);
+        g.drawText("STUDIO AGENT   /   0.5", 20, 10, 280, 40, Justification::centredLeft);
     }
     void resized() override {
-        provider.setBounds(302, 15, 125, 30);
-        reveal.setBounds(436, 15, 124, 30);
-        chat.setBounds(20, 62, 540, 300);
-        prompt.setBounds(20, 378, 420, 42);
-        send.setBounds(450, 378, 110, 42);
+        provider.setBounds(276, 15, 116, 30);
+        settings.setBounds(402, 15, 90, 30);
+        reveal.setBounds(500, 15, 100, 30);
+        model.setBounds(20, 58, 190, 30);
+        project.setBounds(215, 58, 100, 30);
+        version.setBounds(320, 58, 50, 30);
+        restore.setBounds(375, 58, 75, 30);
+        play.setBounds(455, 58, 80, 30);
+        stop.setBounds(540, 58, 60, 30);
+        chat.setBounds(20, 102, 580, 319);
+        status.setBounds(20, 422, 580, 36);
+        prompt.setBounds(20, 468, 460, 42);
+        send.setBounds(490, 468, 110, 42);
     }
 };
 AudioProcessorEditor* Agent::createEditor() { return new Editor(*this); }
