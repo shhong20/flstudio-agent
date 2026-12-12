@@ -1,13 +1,17 @@
-# FL Studio Agent · v0.4 개발판
+# FL Studio Agent · v0.5 개발판
 
-JUCE 기반 Studio Agent VST3는 오디오를 그대로 통과시키는 믹서 효과입니다. 별도 Python 프로세스가 MIDI를 생성합니다. 플러그인 자체는 악기 소리를 내지 않습니다.
+JUCE 기반 Studio Agent VST3는 믹서 효과입니다. 요청할 때마다 플러그인이 Python을 실행합니다. 기존 studio.py 상시 실행 프로세스는 종료하세요.
+
+## 설치
+
+1. Python 3.12와 Tk를 설치하세요. pip 의존성을 받기 위한 인터넷 연결이 필요합니다. FL Studio를 닫고 [VST3 빌드](https://github.com/shhong20/flstudio-agent/actions/workflows/vst.yml)에서 OS에 맞는 ZIP과 내부 tar.gz를 모두 풉니다.
+2. Windows는 Install.cmd, macOS는 Install.command를 실행합니다. 터미널에서는 Windows의 경우 py -3.12 setup_studio.py, macOS는 python3 setup_studio.py로 설치할 수 있습니다. 코드 서명과 공증을 거친 배포판은 아닙니다. macOS는 CI 러너의 기본 아키텍처로 빌드됩니다.
+3. 사용자 홈의 .flstudio-agent/runtime에 파이썬 환경이 설치됩니다. FL에서 Windows는 %LOCALAPPDATA%/Programs/Common/VST3, macOS는 ~/Library/Audio/Plug-Ins/VST3를 검색하세요. 이전 수동 설치본이 있으면 중복 검색에 주의하세요.
+4. 선택 기능인 FL tempo는 Git과 FL 브리지가 필요합니다. 설치 시 setup_studio.py에 --setup-fl을 추가하고 하단 MIDI 포트 설정을 완료하세요. 사용 시 현재 프로젝트 템포를 반올림해 우선 적용합니다. 채널과 믹서 정보는 모델로 전송하지 않습니다.
 
 ## 플러그인으로 작곡하기
 
-1. Python 3.12에서 python install.py를 실행하고 아래 안내대로 .venv를 활성화하세요. MIDI 생성만 하면 FL 브리지는 필요 없습니다.
-2. [VST3 빌드](https://github.com/shhong20/flstudio-agent/actions/workflows/vst.yml)의 운영체제별 아티팩트를 내려받고 ZIP과 내부 tar.gz를 풀어 Studio Agent.vst3 폴더 전체를 복사합니다. Windows x64는 C:\Program Files\Common Files\VST3, macOS는 ~/Library/Audio/Plug-Ins/VST3를 사용하세요. macOS 빌드는 CI 러너의 기본 아키텍처입니다. 서명과 공증을 마친 배포판이 아니므로 시스템 정책으로 로드가 제한될 수 있습니다.
-3. python studio.py를 한 번 실행해 둡니다. FL Studio에서 플러그인을 다시 검색하고 믹서의 빈 효과 슬롯에 Studio Agent를 엽니다.
-4. offline으로 아래 요청을 한 줄씩 보내세요. Show MIDI를 누르면 최신 MIDI가 있는 폴더가 열립니다. FL Studio로 가져와 악기를 지정하세요.
+믹서의 빈 효과 슬롯에 Studio Agent를 열고 offline을 선택합니다. 아래 요청을 한 줄씩 Compose로 보내세요.
 
 ```text
 95 BPM F minor R&B 16마디 전체 편곡
@@ -17,11 +21,11 @@ JUCE 기반 Studio Agent VST3는 오디오를 그대로 통과시키는 믹서 �
 
 전체 편곡은 최소 4마디이며 인트로, 벌스, 후렴, 브릿지에 따라 악기와 진행이 바뀝니다. 구간 번호는 1부터 시작하며 양끝을 포함합니다. 오프라인 구간 수정은 파트 추가와 제외에 한정됩니다. 플러그인을 닫으면 화면의 대화는 사라집니다. FL 프로젝트에 저장된 세션 ID로 ~/.flstudio-agent/sessions 아래의 직전 설정을 이어갑니다. 복제한 인스턴스는 세션을 공유할 수 있습니다. 요청 처리 중에는 창을 열어 두세요.
 
-기본값은 오프라인입니다. 공급자를 활성화하려면 아래에서 사용할 옵션과 모델만 지정하고 플러그인의 선택 메뉴에서 고르세요. API 키는 터미널 환경 변수로 설정합니다. 같은 OS 계정의 다른 프로세스도 요청 폴더에 쓸 수 있으므로 신뢰하는 환경에서만 실행하고 작업 후 Ctrl+C로 종료하세요. 모델에는 프롬프트와 편곡 설정이 전송됩니다. MIDI와 이전 버전은 자동 삭제하지 않습니다.
-
-```sh
-python studio.py --openai MODEL_ID --anthropic MODEL_ID --ollama MODEL_ID
-```
+- Preview로 최대 60초간 24 kHz 합성음을 믹서 입력에 더합니다. FL의 실제 악기 음색과 다릅니다. 볼륨을 낮추고 호스트가 해당 슬롯의 오디오를 처리하는 상태에서 사용하세요. Stop으로 종료하고 녹음과 렌더 전에 정지하세요.
+- Show / Drag를 클릭하면 파일 위치를 열고, 드래그하면 전체 MIDI를 가져올 수 있습니다. FL의 가져오기 설정에서 트랙과 악기를 확인하세요. 열린 피아노롤 대상은 자동 전환하지 않습니다.
+- v#에 1 등 이전 버전 번호를 입력하고 Restore를 누르면 해당 설정에서 새 버전을 생성합니다. FL 프로젝트의 편집 내용은 복원하지 않습니다. 버전과 MIDI는 사용자 홈 .flstudio-agent에 남습니다.
+- OpenAI와 Anthropic은 API keys 창에서 키를 OS 자격 증명 저장소에 등록하고 모델 ID를 입력하세요. Ollama는 로컬 11434 포트와 모델 ID가 필요합니다. 모델에는 요청과 이전 편곡 설정을 보냅니다. 일부 응답은 진행란에 JSON 조각으로 표시됩니다. 형식이 잘못된 경우 한 번 더 요청해 비용이 추가될 수 있습니다. 시간 초과나 FL 변경은 재시도하지 않습니다.
+- 요청은 로컬 파일을 사용하므로 신뢰할 수 있는 사용자 환경에서만 실행하세요. 창을 닫거나 응답 대기 시간이 지나도 이미 시작한 작업은 완료될 수 있습니다.
 
 ## 열린 피아노롤에 한 파트 추가
 

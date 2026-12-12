@@ -2,13 +2,14 @@
 import argparse
 import asyncio
 import json
+import os
 import re
 import shutil
 import time
 from pathlib import Path
 
 from agent import BRIDGE, Note, Plan, connect
-from song import PARTS, Song, render, revise, save
+from song import project_defaults, PARTS, Song, render, revise, save
 
 ROOT = Path.home() / ".flstudio-agent"
 INBOX = ROOT / "inbox"
@@ -20,7 +21,25 @@ def latest(directory):
         return Song()
     return Song.model_validate_json(max(files, key=lambda p: int(p.parent.name)).read_bytes())
 
-def process(path, models):
+def arrange(prior, prompt, provider, model, progress, bpm=None):
+    # Only retry a malformed plan, never an API transport failure or DAW mutation.
+    for attempt in range(2):
+        progress("Planning arrangement" if not attempt else "Correcting invalid arrangement")
+        try:
+            song = revise(prior, prompt, None if provider == "offline" else provider,
+                          model, progress)
+            if bpm is not None:
+                song.bpm = bpm
+            render(song)
+            return song
+        except ValueError as exc:
+            if provider == "offline" or attempt or str(exc).startswith("No recognized"):
+                raise
+            prompt += (" Return corrected JSON only. Check field types, inclusive ranges, "
+                       "bars 1..64, key, and non-empty arrangement. Error type: "
+                       + type(exc).__name__)
+
+def process(path, models, plugin=False):
     if not re.fullmatch("[a-f0-9]{32}", path.stem) or path.is_symlink():
         return
     work = path.with_suffix(".work")
@@ -36,12 +55,44 @@ def process(path, models):
         if not re.fullmatch("[a-f0-9]{32}", session):
             raise ValueError("Invalid session")
         directory = path.parent.parent / "sessions" / session
-        provider = request["provider"]
-        if provider != "offline" and provider not in models:
-            raise ValueError("Provider disabled. Start worker with --" + provider + " MODEL")
-        song = revise(latest(directory), request["prompt"],
-                      None if provider == "offline" else provider, models.get(provider))
+        def progress(text):
+            path.with_suffix(".progress").write_text(text, encoding="utf8")
+
+        progress("Reading session")
+        version = request.get("restore", 0)
+        if version:
+            if type(version) is not int or not 1 <= version <= 999999:
+                raise ValueError("Invalid version")
+            source = directory / f"{version:04d}" / "song.json"
+            if not source.exists():
+                raise ValueError("Version not found")
+            song = Song.model_validate_json(source.read_bytes())
+        else:
+            provider = request["provider"]
+            if provider not in ("offline", "openai", "anthropic", "ollama"):
+                raise ValueError("Unsupported provider")
+            model = request.get("model") if plugin else models.get(provider)
+            if provider != "offline" and not model:
+                raise ValueError("Provider disabled or model ID missing")
+            if plugin and provider in ("openai", "anthropic"):
+                import keyring
+                key = keyring.get_password("StudioAgent", provider)
+                if not key:
+                    raise ValueError("Set API key first")
+                os.environ[provider.upper()+"_API_KEY"] = key
+            prior = latest(directory)
+            bpm = None
+            if request.get("project"):
+                progress("Reading FL Studio")
+                state = asyncio.run(connect(str(BRIDGE), READS))
+                bpm = project_defaults(state)
+                prior.bpm = bpm
+            song = arrange(prior, request["prompt"], provider, model, progress, bpm)
+        progress("Rendering preview")
+        from preview import synth
+        audio = synth(render(song))
         target = save(directory, song)
+        audio.tofile(path.with_suffix(".pcm"))
         shutil.copyfile(target / "song.mid", path.with_suffix(".mid"))
         message = (f"v{target.name} | {song.style} | {song.key} {song.scale} | "
                    f"{song.bpm} BPM | {song.bars} bars | "
@@ -58,6 +109,7 @@ def process(path, models):
     temp = path.with_suffix(".answer")
     temp.write_text(json.dumps({"message": message}), encoding="utf8")
     temp.replace(path.with_suffix(".reply"))
+    path.with_suffix(".progress").unlink(missing_ok=True)
 
 def plan_part(midi, part):
     track = next((t for t in midi.tracks if t.name == part), None)

@@ -113,7 +113,34 @@ def generate(provider, model, prompt):
         "Schema: " + json.dumps(Plan.model_json_schema()))
     return Plan.model_validate_json(ask(provider, model, prompt, instruction))
 
-def ask(provider, model, prompt, instruction):
+def streamed(response, provider, progress):
+    text = ""
+    for line in response:
+        line = line.decode("utf8").strip()
+        if provider != "ollama":
+            if not line.startswith("data:"):
+                continue
+            line = line[5:].strip()
+        if not line or line == "[DONE]":
+            continue
+        event = json.loads(line)
+        if event.get("error"):
+            raise RuntimeError("Model stream failed")
+        if provider == "openai":
+            choices = event.get("choices")
+            delta = choices[0]["delta"].get("content") if choices else None
+        elif provider == "anthropic":
+            delta = event.get("delta", {}).get("text")
+        else:
+            delta = event.get("message", {}).get("content")
+        if delta:
+            text += delta
+            if len(text) > 32768:
+                raise ValueError("Response too long")
+            progress(text[-120:])
+    return text
+
+def ask(provider, model, prompt, instruction, progress=None):
     messages = [{"role": "user", "content": prompt}]
     headers = {"Content-Type": "application/json"}
     body = {"model": model, "messages": messages}
@@ -131,8 +158,12 @@ def ask(provider, model, prompt, instruction):
         headers.update({"x-api-key": os.environ["ANTHROPIC_API_KEY"],
                         "anthropic-version": "2023-06-01"})
         body.update(system=instruction, max_tokens=8192)
+    if progress:
+        body["stream"] = True
     request = urllib.request.Request(url, json.dumps(body).encode(), headers)
     with urllib.request.urlopen(request, timeout=90) as response:
+        if progress:
+            return streamed(response, provider, progress)
         data = json.load(response)
     if provider == "ollama":
         raw = data["message"]["content"]

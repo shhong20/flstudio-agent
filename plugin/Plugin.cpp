@@ -65,10 +65,31 @@ public:
     AudioProcessorEditor* createEditor() override;
 };
 
+class MidiButton final : public TextButton {
+public:
+    MidiButton() : TextButton("Show / Drag") {}
+    File source;
+    void mouseDrag(const MouseEvent& e) override {
+        if (isEnabled() && e.getDistanceFromDragStart() > 6 && source.existsAsFile() && !dragging) {
+            dragging = true;
+            DragAndDropContainer::performExternalDragDropOfFiles(
+                StringArray{source.getFullPathName()}, false, this);
+        }
+    }
+    void mouseUp(const MouseEvent& e) override {
+        if (!dragging) TextButton::mouseUp(e);
+        else setState(buttonNormal);
+        dragging = false;
+    }
+private:
+    bool dragging = false;
+};
+
 class Editor final : public AudioProcessorEditor, private Timer {
     Agent& agent;
     TextEditor chat, prompt;
-    TextButton send{"Compose"}, reveal{"Show MIDI"};
+    TextButton send{"Compose"};
+    MidiButton reveal;
     ComboBox provider;
     TextButton play{"Preview"}, stop{"Stop"}, settings{"API keys"}, restore{"Restore"};
     ToggleButton project{"FL tempo"};
@@ -119,6 +140,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
             add("Run the v0.5 installer first."); return;
         }
         agent.silence();
+        if (midi.existsAsFile()) midi.withFileExtension(".pcm").deleteFile();
         play.setEnabled(false);
         status.setText("Starting ...", dontSendNotification);
         add("You   /   " + text);
@@ -134,6 +156,7 @@ class Editor final : public AudioProcessorEditor, private Timer {
             auto result = JSON::parse(reply.loadFileAsString());
             add("Agent   /   " + result["message"].toString());
             midi = root.getChildFile(reply.getFileNameWithoutExtension() + ".mid");
+            reveal.source = midi;
             reveal.setEnabled(midi.existsAsFile());
             play.setEnabled(midi.withFileExtension(".pcm").existsAsFile());
             reply.deleteFile();

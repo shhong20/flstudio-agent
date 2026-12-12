@@ -78,12 +78,12 @@ def offline(prompt):
         raise ValueError("Specify a part and add/remove action")
     return changes
 
-def revise(song, prompt, provider=None, model=None):
+def revise(song, prompt, provider=None, model=None, progress=None):
     if provider:
         instruction = ("Output only a JSON object of changed fields for the previous song. "
                        "Use arranged=true for song form. Return only NEW regions, 1-based inclusive. Unsupported: {}. variation 0..3 changes melody. Schema: "
                        + json.dumps(Song.model_json_schema()) + " Previous: " + song.model_dump_json())
-        changes = json.loads(ask(provider, model, prompt, instruction))
+        changes = json.loads(ask(provider, model, prompt, instruction, progress))
     else:
         changes = offline(prompt)
     if not isinstance(changes, dict) or not changes:

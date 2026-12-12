@@ -16,10 +16,19 @@ jobs:
           ref: ${{ github.ref }}
       - shell: bash
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: cmake -S plugin -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release --target StudioAgent_VST3 --parallel 3
       - shell: bash
-        run: tar -czf StudioAgent.tar.gz -C build/StudioAgent_artefacts/Release/VST3 "Studio Agent.vst3"
+        run: |
+          chmod +x Install.command
+          tar -czf StudioAgent.tar.gz setup_studio.py Install.command Install.cmd README.md launch.py studio.py song.py agent.py install.py preview.py requirements.txt -C build/StudioAgent_artefacts/Release/VST3 "Studio Agent.vst3"
+          mkdir bundle
+          tar -xzf StudioAgent.tar.gz -C bundle
+      - run: python bundle/setup_studio.py
+      - run: python smoke_bundle.py
       - uses: actions/upload-artifact@v4
         with:
           name: StudioAgent-${{ matrix.os }}
