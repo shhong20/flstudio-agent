@@ -9,7 +9,7 @@ import zlib
 
 import desktop_link as link
 from desktop_host import Native
-from desktop_win import png
+from desktop_win import png, identity, FocusError, Windows
 from fl_chat import create_server, once
 
 
@@ -20,6 +20,9 @@ class DesktopTests(unittest.TestCase):
         self.box = Path(temp.name)
         self.driver = Mock(system="Windows")
         self.driver.running.return_value = True
+        self.driver.pids.return_value = [11]
+        self.driver.process_match.return_value = "verified"
+        self.driver.wait_foreground.side_effect = lambda _: self.driver.foreground()
         self.driver.foreground.return_value = (10,11,0,0,1200,800)
         self.host = link.Desktop(self.driver,self.box)
         self.host.heartbeat()
@@ -34,6 +37,41 @@ class DesktopTests(unittest.TestCase):
         self.host.handle(path,lambda *_:confirm)
         self.host.handle(path,lambda *_:True)
         return link.result(request,self.box)
+
+    def test_verified_executables(self):
+        from desktop_host import FL_NAMES
+        paths = [self.box / name for name in FL_NAMES]
+        for path in paths:
+            path.touch()
+            self.assertEqual(identity(path, paths), "verified")
+        self.assertEqual(identity(self.box / "other.exe", paths), "other_window")
+        self.assertEqual(identity(self.box / "other" / "FL64.exe", paths), "unknown_fl_location")
+
+    def test_process_match(self):
+        probe = Mock()
+        self.assertEqual(Windows.process_match(probe,[]),"absent")
+        probe.classify.side_effect=["unknown_fl_location", "verified", PermissionError()]
+        self.assertEqual(Windows.process_match(probe,[12,14]),"verified")
+        self.assertEqual(Windows.process_match(probe,[14]),"access_failed")
+        self.assertEqual(link.status(self.box)["process_match"],"verified")
+
+    def test_stable_focus_only(self):
+        import time
+        win = (10,11,0,0,1200,800)
+        probe = Mock()
+        probe.foreground.side_effect = [FocusError("other_window")]*16+[win]*3+[
+            FocusError("other_window")]+[win]*4
+        self.assertEqual(Windows.wait_foreground(probe,time.time()+30),win)
+        self.assertEqual(probe.foreground.call_count,24)
+
+    def test_unverified_blocked(self):
+        import time
+        probe = Mock()
+        probe.foreground.side_effect = FocusError("unknown_fl_location")
+        with self.assertRaisesRegex(RuntimeError, "unknown_fl_location"):
+            Windows.wait_foreground(probe,time.time()+30)
+        with self.assertRaisesRegex(RuntimeError, "approval_expired"):
+            Windows.wait_foreground(probe,time.time()-1)
 
     def test_refuse(self):
         self.assertEqual(self.send("space",confirm=False)["state"],"declined")

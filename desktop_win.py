@@ -32,6 +32,26 @@ def png(width, height, raw):
             + chunk(b"IDAT",zlib.compress(rgb,3)) + chunk(b"IEND",b""))
 
 
+def identity(path, candidates):
+    """Allow only FL executables in the known install roots, including aliases."""
+    from desktop_host import FL_NAMES
+    if path.name.casefold() not in {name.casefold() for name in FL_NAMES}:
+        return "other_window"
+    for expected in candidates:
+        if expected.is_symlink():
+            continue
+        try:
+            if path.samefile(expected):
+                return "verified"
+        except OSError:
+            continue
+    return "unknown_fl_location"
+
+
+class FocusError(RuntimeError):
+    pass
+
+
 class Windows:
     def __init__(self):
         self.u, self.g, self.k = c.windll.user32, c.windll.gdi32, c.windll.kernel32
@@ -59,7 +79,8 @@ class Windows:
                 if len(r)>1 and r[1].isdigit()]
         if not rows:
             raise RuntimeError("Cannot determine process list")
-        names = {"fl64.exe","fl64 (scaled).exe","fl.exe","fl (scaled).exe"}
+        from desktop_host import FL_NAMES
+        names = {name.casefold() for name in FL_NAMES}
         return [int(r[1]) for r in rows if r[0].lower() in names]
 
     def pid(self, hwnd):
@@ -68,10 +89,8 @@ class Windows:
             raise c.WinError()
         return pid.value
 
-    def foreground(self):
+    def classify(self, pid):
         from desktop_host import locations
-        hwnd = self.front()
-        pid = self.pid(hwnd)
         proc = self.open(0x1000,False,pid)
         if not proc:
             raise c.WinError()
@@ -80,16 +99,57 @@ class Windows:
             n = w.DWORD(len(name))
             if not self.image(proc,0,name,c.byref(n)):
                 raise c.WinError()
-            if Path(name.value) not in locations("Windows"):
-                raise RuntimeError("Select the FL Studio window")
+            return identity(Path(name.value), locations("Windows"))
         finally:
             self.close(proc)
+
+    def process_match(self, pids):
+        if not pids:
+            return "absent"
+        try:
+            if any(self.classify(pid) == "verified" for pid in pids):
+                return "verified"
+            return "unknown_fl_location"
+        except OSError:
+            return "access_failed"
+
+    def foreground(self):
+        hwnd = self.front()
+        if not hwnd:
+            raise FocusError("no_foreground")
+        pid = self.pid(hwnd)
+        state = self.classify(pid)
+        if state != "verified":
+            raise FocusError(state)
         rect, point = w.RECT(), w.POINT()
         if not self.client(hwnd,c.byref(rect)) or not self.origin(hwnd,c.byref(point)):
             raise c.WinError()
         if not 0 < rect.right*rect.bottom <= 24000000:
             raise RuntimeError("Unsupported window size")
         return hwnd,pid,point.x,point.y,rect.right,rect.bottom
+
+    def wait_foreground(self, expires):
+        # Don't take focus or read window titles. Wait for the user's own
+        # selection, then require a stable window before dispatching once.
+        last = None
+        stable = 0
+        reason = "window_changing"
+        for _ in range(80):
+            if time.time() >= expires:
+                raise RuntimeError("approval_expired")
+            time.sleep(.25)
+            try:
+                win = self.foreground()
+            except (FocusError, OSError) as exc:
+                reason = str(exc) if isinstance(exc,FocusError) else "foreground_access_failed"
+                last = None
+                stable = 0
+                continue
+            stable = stable+1 if win == last else 1
+            last = win
+            if stable >= 4:
+                return win
+        raise RuntimeError("FL not selected: "+reason)
 
     def capture(self, window, output):
         if self.foreground() != window:

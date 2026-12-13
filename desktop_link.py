@@ -35,7 +35,7 @@ def status(box=BOX):
         state = read(box / "status.json")
         if 0 <= time.time() - state["time"] <= 10:
             return dict(connected=True, system=state["system"], running=state["running"],
-                        session=identifier(state["session"]))
+                        session=identifier(state["session"]), process_match=state.get("process_match"))
     except (OSError, ValueError, TypeError, KeyError):
         pass
     return dict(connected=False, running=None)
@@ -100,8 +100,14 @@ class Desktop:
         self.frame = None
 
     def heartbeat(self):
-        write(self.box / "status.json", dict(system=self.driver.system,
-              running=self.driver.running(), time=time.time(), session=self.session))
+        driver = self.driver
+        info = dict(system=driver.system, session=self.session)
+        if driver.system == "Windows":
+            pids = driver.pids()
+            info.update(running=bool(pids), process_match=driver.process_match(pids))
+        else:
+            info["running"] = driver.running()
+        write(self.box / "status.json", dict(info, time=time.time()))
 
     def handle(self, path, confirm):
         request = identifier(path.stem)
@@ -128,8 +134,11 @@ class Desktop:
             else:
                 # The confirmation dialog takes focus. Give the user time to
                 # select FL, then validate the foreground process again.
-                time.sleep(3)
-                window = self.driver.foreground()
+                if self.driver.system == "Windows":
+                    window = self.driver.wait_foreground(expiry)
+                else:
+                    time.sleep(3)
+                    window = self.driver.foreground()
                 if time.time() >= expiry:
                     raise ValueError("Expired")
                 if action == "capture":

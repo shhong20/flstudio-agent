@@ -49,7 +49,7 @@ FL Studio가 설치된 컴퓨터에서 이 브랜치의 소스를 준비하고 �
 2. 처음에 FL 프로세스를 찾지 못하면 FL Studio를 한 번 실행한다. 이미 실행 중인 경우에는 그대로 둔다. FL이 어떤 프로젝트를 열지는 FL 시작 설정에 달려 있다. 프로세스가 보여도 프로젝트 로딩이나 MIDI 브리지 연결까지 보장되지는 않는다.
 3. 실행 창을 유지한다. macOS 창 제어에는 같은 Python 환경에 pyobjc-framework-Quartz, pyobjc-framework-Cocoa가 필요하다. 화면 기록과 손쉬운 사용 권한은 해당 작업이 필요할 때만 직접 설정한다. 일부 화면은 캡처가 되지 않거나 키 이벤트를 받지 않을 수 있다.
 4. 같은 소스 폴더의 fl_chat.py를 --enable-desktop 옵션과 함께 실행한다. Windows에서 실행 창을 열고 WSL에서 채팅을 쓰는 경우 두 프로그램이 같은 Windows 폴더를 봐야 한다. WSL에서 실행 창을 시작하지 않는다. 설정 전환 없이 fl_desktop_status로 상태를 확인할 수 있다.
-5. fl_desktop_request로 한 동작을 요청한다. 로컬 실행 창에서 내용을 확인한 뒤 이번 요청에만 YES를 입력하고 3초 안에 FL Studio 창을 선택한다. 나머지 입력은 거절로 처리한다. 승인 대기 시간은 90초다. fl_desktop_result에 request 값을 넣어 결과를 확인한다. 응답이 없으면 자동으로 반복하지 않는다.
+5. fl_desktop_request로 한 동작을 요청한다. 로컬 실행 창에서 내용을 확인한 뒤 이번 요청에만 YES를 입력하고 Windows는 20초, macOS는 3초 안에 FL Studio 본창을 선택한다. Windows는 같은 창이 연속 4회 확인돼야 진행한다. FL 실행 경로가 다르면 unknown_fl_location, 다른 앱이 선택된 경우 other_window가 표시된다. 나머지 입력은 거절로 처리한다. 승인 대기 시간은 90초다. fl_desktop_result에 request 값을 넣어 결과를 확인한다. 응답이 없으면 자동으로 반복하지 않는다.
 6. Ctrl+C로 실행 창을 종료하면 연결이 끊긴다. 실행 중인 FL은 종료하지 않는다. 네트워크 포트나 자동 시작 항목을 만들지 않는다.
 
 | action | 동작 |

@@ -14,12 +14,17 @@ LABEL = {"launch":"FL Studio 실행", "capture":"FL Studio 창 캡처 및 채팅
          "piano":"F7 피아노롤", "playlist":"F5 플레이리스트", "rack":"F6 채널 랙", "mixer":"F9 믹서"}
 
 
+FL_NAMES = ("FL64.exe", "FL64 (scaled).exe", "FL.exe", "FL (scaled).exe")
+
+
 def locations(system):
     if system == "Windows":
-        yield Path(r"D:\FL-Studio\FL64.exe")
+        for name in FL_NAMES:
+            yield Path(r"D:\FL-Studio") / name
         base = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Image-Line"
         for folder in sorted(base.glob("FL Studio *"), reverse=True):
-            yield folder / "FL64.exe"
+            for name in FL_NAMES:
+                yield folder / name
     elif system == "Darwin":
         yield from sorted(Path("/Applications").glob("FL Studio*.app"), reverse=True)
 
@@ -28,7 +33,7 @@ def installed(system):
     for item in locations(system):
         if item.is_symlink():
             continue
-        if system == "Windows" and item.is_file():
+        if system == "Windows" and item.name == "FL64.exe" and item.is_file():
             return item
         if system == "Darwin" and (item / "Contents/MacOS/OsxFL").is_file():
             return item
@@ -79,7 +84,10 @@ class Native:
 def confirm(action, points):
     print("\n요청:", LABEL[action], points or "", flush=True)
     if action != "launch":
-        print("승인 후 3초 안에 FL Studio 창을 선택하세요. 다른 앱이 앞에 있으면 중단합니다.")
+        if SYSTEM == "Windows":
+            print("승인 후 FL Studio 본창을 클릭하고 그대로 유지하세요. 최대 20초간 기다립니다.")
+        else:
+            print("승인 후 3초 안에 FL Studio 창을 선택하세요.")
     return input("이번 요청만 허용하려면 YES 입력 > ").strip() == "YES"
 
 
@@ -115,6 +123,9 @@ def main():
                 for pending in BOX.glob("*.pending"):
                     if len(pending.stem)==32 and all(c in "0123456789abcdef" for c in pending.stem):
                         host.handle(pending, confirm)
+                        from desktop_link import result
+                        report = result(pending.stem)
+                        print("결과:", report.get("state"), report.get("error",""), flush=True)
                 time.sleep(.4)
         except (KeyboardInterrupt, EOFError):
             pass
