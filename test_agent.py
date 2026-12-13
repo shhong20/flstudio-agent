@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import unittest
 from unittest.mock import patch
 
@@ -42,10 +43,12 @@ class Tests(unittest.TestCase):
     @patch("agent.log_event")
     def test_stdio(self, log):
         import sys
+        from pathlib import Path
         from mcp import StdioServerParameters
         from unittest.mock import patch
         with patch("mcp.StdioServerParameters", return_value=StdioServerParameters(
-                command=sys.executable, args=["mock_bridge.py"])):
+                command=sys.executable, args=[str(Path(__file__).with_name("mock_bridge.py"))],
+                env={"PYTHONPATH": os.environ.get("PYTHONPATH", "")})):
             asyncio.run(connect("mock", demo().calls()))
             with self.assertRaises(ExceptionGroup):
                 asyncio.run(connect("mock", [("unknown", {})]))

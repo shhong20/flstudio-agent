@@ -118,7 +118,7 @@ def master(audio, target=-16):
     out = .65+.23*np.tanh(np.maximum(0,peak-.65)/.23)
     return x*np.minimum(1,out/np.maximum(peak,1e-10))
 
-def report(req, path, directory):
+def report(req, path, directory, *, midi=None):
     reference = None
     if req.get("reference"):
         with sf.SoundFile(req["reference"]) as f:
@@ -134,13 +134,15 @@ def report(req, path, directory):
             raise ValueError("Expected five seconds of stereo input")
         audio = np.fromfile(raw,dtype="<f4").reshape(-1,2)
     else:
-        versions = [p for p in directory.glob("*/song.json") if p.parent.name.isdigit()]
-        if not versions:
-            raise ValueError("Compose a song first")
-        from mido import MidiFile
-        source = max(versions,key=lambda p:int(p.parent.name))
+        if midi is None:
+            versions = [p for p in directory.glob("*/song.json") if p.parent.name.isdigit()]
+            if not versions:
+                raise ValueError("Compose a song first")
+            from mido import MidiFile
+            source = max(versions,key=lambda p:int(p.parent.name))
+            midi = MidiFile(source.with_suffix(".mid"))
         rate = RATE
-        mix = stems(MidiFile(source.with_suffix(".mid")))
+        mix = stems(midi)
         levels = np.sqrt(np.mean(mix**2,axis=0))
         gains = np.clip(np.array([.06,.052,.067,.05])/np.maximum(levels,.0001),.5,2)
         audio = (mix*gains).sum(axis=1,keepdims=True)

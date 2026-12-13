@@ -1,5 +1,7 @@
 # Studio Agent 1.0.0-rc.1
 
+**[ChatGPT · Claude에서 사용하기](CHAT.md)** — 소스에서 실행하는 MCP 서버와 원격 단일 호출을 지원합니다. 아래 RC1 설치본에는 새 서버가 포함되지 않습니다.
+
 Windows x64와 macOS용 JUCE VST3 및 독립 실행 앱입니다. 정식 출시 전 검증용 빌드이며 코드 서명과 macOS 공증을 마치지 않았습니다. FL Studio 및 실모델 종단 테스트는 별도입니다.
 
 ## 빠른 설치

@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import urllib.request
 from typing import Literal
 from pathlib import Path
@@ -204,7 +205,7 @@ async def invoke(session, name, args):
                 data = json.loads(data[0])
             except ValueError:
                 data = data[0]
-    print(name, json.dumps(data, ensure_ascii=False), flush=True)
+    print(name, json.dumps(data, ensure_ascii=False), file=sys.stderr, flush=True)
     if result.isError or (isinstance(data, dict) and
                           (data.get("ok") is False or data.get("error"))):
         raise RuntimeError(f"{name} failed. Check FL before retrying.")
