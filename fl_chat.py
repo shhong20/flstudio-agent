@@ -1,5 +1,6 @@
 """Single-user FL Studio tools for chat hosts. No secondary model or shell."""
 import argparse
+import base64
 import asyncio
 import hashlib
 import json
@@ -12,10 +13,11 @@ import sys
 import time
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+import desktop_link
 from agent import BRIDGE, Plan, Strict, connect
 from score import build, load_score, portable
 from song import PARTS, Song, edit, render
@@ -45,7 +47,7 @@ def checked(value):
     return value
 
 
-def create_server(root, *, live=False, bridge=BRIDGE, port=8765):
+def create_server(root, *, live=False, desktop=False, bridge=BRIDGE, port=8765):
     root = Path(root)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     server = FastMCP("FL Studio Agent", host="127.0.0.1", port=port, stateless_http=True,
@@ -217,6 +219,33 @@ def create_server(root, *, live=False, bridge=BRIDGE, port=8765):
             return dict(bridge_returned=True, result=result,
                         verification="Inspect FL or re-read project state before claiming success")
 
+    @server.tool(annotations=READ)
+    def fl_desktop_status() -> dict[str, Any]:
+        """Read the native desktop helper heartbeat and FL process state, independent of the MIDI bridge."""
+        state = desktop_link.status()
+        state.pop("session", None)
+        return dict(state, requests_enabled=desktop)
+
+    @server.tool(annotations=WRITE)
+    def fl_desktop_request(
+        action: Literal["launch","capture","playlist","rack","piano","mixer","space","click","drag"],
+        points: list[float] | None = None, frame: str | None = None
+    ) -> dict[str, Any]:
+        """Queue one operation for explicit local approval. Capture shares the FL window. Pointer input needs its frame and normalized x,y or x1,y1,x2,y2. Space toggles transport."""
+        if not desktop:
+            raise ValueError("Desktop requests disabled at startup")
+        return desktop_link.submit(action, points if points is not None else [], frame)
+
+    @server.tool(annotations=READ)
+    def fl_desktop_result(request: str) -> dict[str, Any]:
+        """Poll one request. Input sent does not imply a successful edit."""
+        return desktop_link.result(request)
+
+    @server.tool(annotations=READ)
+    def fl_desktop_image(frame: str) -> Image:
+        """Read one locally approved FL window capture as PNG, valid for 10 minutes."""
+        return Image(data=desktop_link.image(frame), format="png")
+
     return server
 
 
@@ -243,6 +272,16 @@ async def once(server, name, raw):
     args = json.loads(raw)
     if not isinstance(args, dict):
         raise ValueError("Expected one object")
+    if name == "fl_desktop_image":
+        # Remote command transports have small output limits. MCP clients
+        # receive the original Image directly via the tool above.
+        data = desktop_link.image(args["frame"])
+        offset = args.get("offset", 0)
+        if type(offset) is not int or not 0 <= offset < len(data):
+            raise ValueError("Invalid byte offset")
+        block = data[offset:offset+24576]
+        return dict(offset=offset, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                    data=base64.b64encode(block).decode("ascii"))
     result = await server.call_tool(name, args)
     # FastMCP returns unstructured blocks and the corresponding structured data.
     if isinstance(result, tuple):
@@ -254,6 +293,7 @@ async def once(server, name, raw):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--enable-desktop", action="store_true")
     parser.add_argument("--enable-live", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
     mode = parser.add_mutually_exclusive_group()
@@ -261,7 +301,7 @@ def main():
     mode.add_argument("--call", nargs=2, metavar=("TOOL", "JSON"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parent / ".chat-data"
-    server = create_server(root, live=args.enable_live, port=args.port)
+    server = create_server(root, live=args.enable_live, desktop=args.enable_desktop, port=args.port)
     if args.call:
         try:
             print(json.dumps(asyncio.run(once(server, *args.call)), ensure_ascii=False))
