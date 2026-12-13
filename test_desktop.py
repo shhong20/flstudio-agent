@@ -112,6 +112,18 @@ class DesktopTests(unittest.TestCase):
         confirm.assert_not_called()
         self.driver.launch.assert_not_called()
 
+    def test_fast_wsl_clock(self):
+        host_time = link.read(self.box/"status.json")["time"]
+        with patch("desktop_link.time.time",return_value=host_time+4.1):
+            req = link.submit("space",[],None,self.box)
+        path = self.box / (req["request"]+".pending")
+        self.assertEqual(link.read(path)["expires"],host_time+link.TTL)
+        self.assertEqual(req["expires_in"],85)
+        with patch("desktop_link.time.time",return_value=host_time+0.1):
+            self.host.handle(path,lambda *_:False)
+        self.assertEqual(link.result(req["request"],self.box)["state"],"declined")
+        self.driver.input.assert_not_called()
+
     def test_confirmation_timeout(self):
         request=link.submit("launch",[],None,self.box)["request"]
         def late(*args):

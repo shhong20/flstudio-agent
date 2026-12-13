@@ -30,12 +30,15 @@ def identifier(value):
     return value
 
 
-def status(box=BOX):
+def status(box=BOX, *, include_time=False):
     try:
         state = read(box / "status.json")
         if 0 <= time.time() - state["time"] <= 10:
-            return dict(connected=True, system=state["system"], running=state["running"],
-                        session=identifier(state["session"]), process_match=state.get("process_match"))
+            values = dict(connected=True, system=state["system"], running=state["running"],
+                          session=identifier(state["session"]), process_match=state.get("process_match"))
+            if include_time:
+                values["host_time"] = state["time"]
+            return values
     except (OSError, ValueError, TypeError, KeyError):
         pass
     return dict(connected=False, running=None)
@@ -56,13 +59,16 @@ def validate(action, points, frame):
 
 def submit(action, points, frame, box=BOX):
     validate(action, points, frame)
-    state = status(box)
+    state = status(box, include_time=True)
     if not state["connected"]:
         raise ValueError("Desktop helper offline. Start it locally first.")
     request = secrets.token_hex(16)
+    # The native process checks both ends of the TTL. A fast WSL clock
+    # must not create a future ticket. Anchor to the last host heartbeat.
+    deadline = state["host_time"] + TTL
     write(box / (request + ".pending"), dict(session=state["session"], action=action,
-          points=points, frame=frame, expires=time.time() + TTL))
-    return dict(request=request, state="waiting_for_local_approval", expires_in=TTL)
+          points=points, frame=frame, expires=deadline))
+    return dict(request=request, state="waiting_for_local_approval", expires_in=max(0,int(deadline-time.time())))
 
 
 def result(request, box=BOX):
