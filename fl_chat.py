@@ -19,6 +19,7 @@ from pydantic import Field
 
 import desktop_link
 import instrument
+import windows_keys
 from piano_script import export_script
 from agent import BRIDGE, Plan, Strict, bridge_session, connect, execute
 from score import build, load_score, portable
@@ -265,6 +266,13 @@ def create_server(root, *, live=False, desktop=False, install_piano=False, bridg
             return dict(bridge_returned=True, result=result,
                         verification="Inspect FL or re-read project state before claiming success")
 
+    @server.tool(annotations=CREATE)
+    def fl_stage_windows_keys(revision: str, play: bool = False) -> dict[str, Any]:
+        """Stage one piano draft for Run-FL-Keys.cmd in this Windows checkout. Requires local preview and YES, no immediate FL changes."""
+        song, rows = load(revision)
+        notes = plan_part(build(song, rows), "piano").notes
+        return dict(windows_keys.stage(root, revision, play), count=len(notes))
+
     @server.tool(annotations=READ)
     def fl_desktop_status() -> dict[str, Any]:
         """Read native helper status plus any Windows audio check from the last five minutes."""
@@ -273,6 +281,9 @@ def create_server(root, *, live=False, desktop=False, install_piano=False, bridg
         audio = desktop_link.audio_status()
         if audio is not None:
             state["windows_audio_check"] = audio
+        keys = windows_keys.status(root)
+        if keys is not None:
+            state["windows_keys"] = keys
         return dict(state, requests_enabled=desktop)
 
     @server.tool(annotations=WRITE)

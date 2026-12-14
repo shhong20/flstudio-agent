@@ -94,3 +94,13 @@ GPT와 Claude에서 `fl_select_instrument`로 채널 선택만 미리 보거나,
 5. `selected`는 채널 선택 확인, `notes_triggered`는 입력 단축키 전송, `playback_started`는 재생 상태 재조회 결과다. `master_peak_db`는 재생 직후 Master 측정값이다. 브리지에서 실제 음표 삽입과 해당 악기만의 소리를 확인할 수 없으므로 `notes_verified`는 false다. 상태 조회와 변경 사이에 다른 조작을 하지 않는다.
 
 악기 자동 선택은 현재 Channel Rack에 있는 악기를 대상으로 한다. 새 플러그인을 불러오거나 닫힌 피아노롤에 임의로 입력하지 않는다.
+
+## WSL에서 만든 피아노 파트를 Windows에서 실행하기
+
+Windows 다운로드 폴더의 같은 체크아웃을 양쪽에서 사용한다. WSL에서 `fl_compose`로 만든 초안을 `fl_stage_windows_keys`에 `{"revision":"발급된 ID","play":true}`로 전달한다. 대기 중인 곡은 하나만 허용한다. 기본값은 재생 꺼짐이다. 이 단계에서는 FL Studio를 변경하지 않는다.
+
+1. Windows에서 작업을 저장하고 첫 설치 때는 FL Studio를 닫는다. [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)에 `FLStudioMCP RX`, `FLStudioMCP TX`를 만들고 앱을 켜 둔다.
+2. Windows에서 `Run-FL-Keys.cmd`를 실행한다. 첫 실행 시 Python과 Git으로 .venv와 고정 버전 브리지를 설치한다. Enter를 누르면 사용자 Settings 폴더에 컨트롤러와 빈 MCP Apply 스크립트가 추가된다. 다른 내용의 기존 파일은 덮어쓰지 않는다. 대기곡을 취소하려면 첫 질문에서 CANCEL을 입력한다.
+3. FL Studio를 열고 Options > MIDI settings에서 입력 RX의 Enable을 켜고 Controller type을 FLStudioMCP로 지정한다. 출력 TX와 같은 포트 번호를 설정한다. 콘솔에서 Enter로 진단한다.
+4. READY가 나오면 복사본에서 FL Keys 하나와 빈 4/4 패턴을 고른다. PAT 모드로 놓고 재생과 녹음을 중지한다. FL Keys 피아노롤을 열고 렌치 메뉴에서 MCP Apply를 이번 세션에 한 번 실행한다. 미리보기 후 표시된 대상이 맞을 때만 YES를 입력하고 5초 안에 피아노롤로 돌아간다. 템포는 기존 값을 유지한다.
+5. `fl_desktop_status`의 `windows_keys`에서 최근 30분간 해당 revision의 실행 단계와 Master 측정값을 확인한다. 실제 음표 삽입과 청취 여부는 별도로 확인한다. 중단된 변경은 자동으로 다시 적용하지 않는다.
