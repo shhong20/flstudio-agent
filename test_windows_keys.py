@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -50,6 +51,19 @@ class WindowsKeys(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("unrelated",report)
         with self.assertRaises(FileNotFoundError):
             wk.claim(self.root,self.item)
+
+    def test_legacy_console(self):
+        data = io.BytesIO()
+        with io.TextIOWrapper(data, encoding="cp1252", write_through=True) as out:
+            with patch("sys.stdout", out):
+                wk.console("FL Keys", "피아노", 32)
+            self.assertIn(b"FL Keys", data.getvalue())
+            self.assertIn(b"32", data.getvalue())
+
+    def test_reject_path_escape(self):
+        with self.assertRaisesRegex(ValueError, "Redirected"):
+            wk.install_files(self.root, self.root / ".." / "outside", b"controller",
+                             self.root / "seed", b"seed", self.root / "receipt")
 
     async def test_install_exclusive(self):
         control = self.root / "Hardware/FLStudioMCP/device_FLStudioMCP.py"

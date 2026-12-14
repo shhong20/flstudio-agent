@@ -84,7 +84,10 @@ def install_files(settings, controller, source, script, empty_script, receipt):
     if not settings.is_dir() or not controller.is_relative_to(settings) or not script.is_relative_to(settings):
         raise ValueError("Check FL Studio user data folder")
     for path in (controller, script):
-        if path.resolve() != path.absolute():
+        # Windows may use a short (8.3) alias for the settings root. Compare
+        # below its canonical path while still rejecting redirected children.
+        relative = path.relative_to(settings)
+        if ".." in relative.parts or path.resolve() != settings.resolve() / relative:
             raise ValueError("Redirected FL script path")
     if controller.exists() and controller.read_bytes() != source:
         raise ValueError("Existing controller differs. Inspect it before upgrading.")
@@ -100,14 +103,21 @@ def install_files(settings, controller, source, script, empty_script, receipt):
     return fresh
 
 
+def console(*values, flush=False):
+    # Redirected Windows stdout can be a legacy code page without Hangul.
+    text = " ".join(str(v) for v in values)
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(text.encode(encoding, errors="backslashreplace").decode(encoding), flush=flush)
+
+
 async def perform(root, item, call, ask=input):
     report(root, item, "PREVIEW")
     args = dict(name="FL Keys", revision=item["revision"], part="piano", play=item["play"])
     preview = await call("fl_select_instrument", args)
     action = preview["action"]
-    print("FL Keys | 채널", action["channel"], "| 패턴", action["pattern"],
+    console("FL Keys | 채널", action["channel"], "| 패턴", action["pattern"],
           "| 추가할 음표", action["count"], "| 재생", action["play"])
-    print("기존 음표는 유지됩니다. 프로젝트 템포와 재생 모드는 바꾸지 않습니다.")
+    console("기존 음표는 유지됩니다. 프로젝트 템포와 재생 모드는 바꾸지 않습니다.")
     report(root, item, "AWAITING_CONFIRMATION")
     if ask("빈 패턴과 MCP Apply를 확인했다면 120초 안에 YES 입력 > ").strip() != "YES":
         claim(root, item)
@@ -117,12 +127,12 @@ async def perform(root, item, call, ask=input):
         raise ValueError("Staged part changed")
     claim(root, item)
     report(root, item, "APPLYING")
-    print("5초 안에 FL Studio 피아노롤을 클릭한 뒤 그대로 두세요.", flush=True)
+    console("5초 안에 FL Studio 피아노롤을 클릭한 뒤 그대로 두세요.", flush=True)
     await asyncio.sleep(5)
     result = (await call("fl_apply", {"ticket":preview["ticket"]}))["result"]
     report(root, item, "STOPPED" if result.get("stopped_at") else "RETURNED", result)
-    print(result)
-    print("음표가 실제로 들어갔는지 피아노롤에서 확인하세요. 중복 입력에 주의하세요.")
+    console(result)
+    console("음표가 실제로 들어갔는지 피아노롤에서 확인하세요. 중복 입력에 주의하세요.")
 
 
 def main():
@@ -149,24 +159,24 @@ def main():
                 raise ValueError("Unexpected script change")
             script.write_bytes(empty)
         if fresh:
-            print("컨트롤러를 설치했습니다. FL Studio가 실행 중이면 저장하고 다시 여세요.")
-        print("loopMIDI에서 FLStudioMCP RX, FLStudioMCP TX 포트를 만들고 켜 두세요.")
-        print("FL Studio > Options > MIDI settings")
-        print("Input: FLStudioMCP RX / Enable / Controller type: FLStudioMCP")
-        print("Output: FLStudioMCP TX / 두 항목의 Port 번호를 같게 설정하세요.")
+            console("컨트롤러를 설치했습니다. FL Studio가 실행 중이면 저장하고 다시 여세요.")
+        console("loopMIDI에서 FLStudioMCP RX, FLStudioMCP TX 포트를 만들고 켜 두세요.")
+        console("FL Studio > Options > MIDI settings")
+        console("Input: FLStudioMCP RX / Enable / Controller type: FLStudioMCP")
+        console("Output: FLStudioMCP TX / 두 항목의 Port 번호를 같게 설정하세요.")
         report(ROOT, item, "MIDI_SETUP")
         while True:
             input("FL Studio에서 프로젝트를 열고 설정 후 Enter > ")
             doctor = subprocess.run([str(BRIDGE), "doctor", "--json"], timeout=40,
                                     stdout=subprocess.PIPE, encoding="utf8")
             check = json.loads(doctor.stdout)
-            print(check["status"], check.get("next",""))
+            console(check["status"], check.get("next",""))
             if check["status"] == "READY":
                 break
             report(ROOT, item, check["status"])
         report(ROOT, item, "READY")
-        print("빈 4/4 패턴에서 FL Keys 한 개를 열고 PAT 모드로 설정하세요. 재생과 녹음은 중지하세요.")
-        print("피아노롤의 렌치 메뉴에서 MCP Apply를 이번 세션에 한 번만 실행하세요.")
+        console("빈 4/4 패턴에서 FL Keys 한 개를 열고 PAT 모드로 설정하세요. 재생과 녹음은 중지하세요.")
+        console("피아노롤의 렌치 메뉴에서 MCP Apply를 이번 세션에 한 번만 실행하세요.")
         input("피아노롤을 열어 둔 상태에서 미리보려면 Enter > ")
         server = create_server(ROOT, live=True)
         async def call(name, args):
