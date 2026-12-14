@@ -79,3 +79,36 @@ class WindowsKeys(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError,"Existing controller"):
             wk.install_files(*args)
         self.assertEqual(control.read_bytes(), b"custom")
+
+    @patch("windows_keys.midi_ports", return_value={"rx":True, "tx":False})
+    @patch("windows_keys.subprocess.run")
+    def test_diagnostic_result(self, run, ports):
+        run.return_value = wk.subprocess.CompletedProcess([], 1,
+            b'{"status":"PORTS_MISSING","next":"private device name"}', b"")
+        self.assertFalse(wk.connection_check(self.root, self.item, "bridge"))
+        result = wk.status(self.root)
+        self.assertTrue(result["rx"])
+        self.assertFalse(result["tx"])
+        self.assertEqual(result["state"], "PORTS_MISSING")
+        self.assertNotIn("private", (self.root / wk.REPORT).read_text())
+        self.assertEqual(run.call_args.kwargs["env"]["PYTHONUTF8"], "0")
+        run.return_value = wk.subprocess.CompletedProcess([], 0, b'{"status":"READY"}', b"")
+        self.assertTrue(wk.connection_check(self.root, self.item, "bridge"))
+
+    @patch("windows_keys.subprocess.run")
+    def test_diagnostic_errors(self, run):
+        for code, stdout, stderr, expected in [
+                (1,b"",b"UnicodeDecodeError", "DOCTOR_ENCODING_ERROR"),
+                (1,b"",b"fail", "DOCTOR_EMPTY"),
+                (1,b'{"status":"READY"}',b"", "DOCTOR_INVALID"),
+                (0,b"READY",b"", "DOCTOR_INVALID"),
+                (1,b'{"status":"NO_HEARTBEAT"}',b"", "NO_HEARTBEAT")]:
+            run.return_value = wk.subprocess.CompletedProcess([], code, stdout, stderr)
+            self.assertEqual(wk.diagnose("bridge")[0], expected)
+        run.side_effect = wk.subprocess.TimeoutExpired("doctor", 40)
+        self.assertEqual(wk.diagnose("bridge")[0], "DOCTOR_TIMEOUT")
+
+    def test_error_phase(self):
+        error = ValueError("Need one exact rack match. secret")
+        self.assertEqual(wk.failure_code("PREVIEW", error), "FL_KEYS_NOT_UNIQUE")
+        self.assertEqual(wk.failure_code("APPLY", error), "APPLY_FAILED")

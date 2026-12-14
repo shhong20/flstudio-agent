@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -48,8 +49,10 @@ def claim(root, item):
         raise ValueError("Staged request changed. Stopped.")
 
 
-def report(root, item, state, result=None):
+def report(root, item, state, result=None, *, ports=None):
     data = dict(revision=item["revision"], state=state, updated=time.time())
+    if ports:
+        data.update(rx=ports["rx"], tx=ports["tx"])
     if result is not None:
         for k in ("selected", "notes_triggered", "notes_verified", "playback_started"):
             data[k] = result.get(k) is True
@@ -67,7 +70,7 @@ def status(root):
         if not 0 <= age <= 1800 or not re.fullmatch("[A-Z_]{1,48}", data["state"]):
             return None
         result = dict(revision=identifier(data["revision"]), state=data["state"], age_seconds=int(age))
-        for k in ("selected", "notes_triggered", "notes_verified", "playback_started"):
+        for k in ("selected", "notes_triggered", "notes_verified", "playback_started", "rx", "tx"):
             if type(data.get(k)) is bool:
                 result[k] = data[k]
         if type(data.get("master_peak_db")) in (int, float):
@@ -135,6 +138,76 @@ async def perform(root, item, call, ask=input):
     console("음표가 실제로 들어갔는지 피아노롤에서 확인하세요. 중복 입력에 주의하세요.")
 
 
+def midi_ports():
+    """Expose only availability of the expected pair, never other device names."""
+    from fl_studio_mcp import connection, protocol
+    ports = connection.list_ports()
+    # FL RX is the bridge's output; FL TX is the bridge's input.
+    return {"rx": any(protocol.port_to_fl_name().casefold() in n.casefold() for n in ports["outputs"]),
+            "tx": any(protocol.port_from_fl_name().casefold() in n.casefold() for n in ports["inputs"])}
+
+
+def diagnose(bridge):
+    # The upstream Windows process probes tasklist in text mode. Keep its
+    # native code page separate from the UTF-8 console of this launcher.
+    try:
+        proc = subprocess.run([str(bridge), "doctor", "--json"], timeout=40,
+                              capture_output=True, env=dict(os.environ, PYTHONUTF8="0"))
+    except subprocess.TimeoutExpired:
+        return "DOCTOR_TIMEOUT", "브리지 진단 시간이 초과됐습니다."
+    except OSError:
+        return "DOCTOR_START_FAILED", "브리지 실행 파일을 확인하세요."
+    try:
+        check = json.loads(proc.stdout)
+        if (not isinstance(check, dict) or not isinstance(check.get("status"), str)
+                or not re.fullmatch("[A-Z_]{1,48}", check["status"])
+                or proc.returncode != (0 if check["status"] == "READY" else 1)):
+            raise ValueError("Invalid doctor response")
+    except ValueError:
+        # Keep private device names and paths local. Never infer readiness from
+        # partial output, a failed process, or a traceback mentioning READY.
+        console(proc.stderr.decode("utf-8", errors="replace")[-1200:])
+        if b"UnicodeDecodeError" in proc.stderr:
+            return "DOCTOR_ENCODING_ERROR", "Windows 문자 인코딩을 확인하세요."
+        if not proc.stdout.strip():
+            return "DOCTOR_EMPTY", "브리지 응답이 없습니다. 위 오류를 확인하세요."
+        return "DOCTOR_INVALID", "브리지 진단 응답 형식을 확인하세요."
+    return check["status"], check.get("next", "")
+
+
+def connection_check(root, item, bridge):
+    try:
+        ports = midi_ports()
+    except Exception:
+        ports = {}
+    report(root, item, "CHECKING_MIDI", ports=ports)
+    if ports:
+        console("FLStudioMCP RX", ports["rx"], "| FLStudioMCP TX", ports["tx"], flush=True)
+    code, hint = diagnose(bridge)
+    report(root, item, code, ports=ports)
+    console(code, hint)
+    if code == "NO_HEARTBEAT":
+        console("FL Studio에서 F10 > MIDI를 열고 RX 입력 Enable, FLStudioMCP 컨트롤러와 TX의 동일 포트 번호를 확인하세요.")
+    return code == "READY"
+
+
+def failure_code(phase, error):
+    # FastMCP wraps exceptions. Map known guard messages to public codes only.
+    if phase == "PREVIEW":
+        for fragment, code in (
+            ("Need one exact rack match", "FL_KEYS_NOT_UNIQUE"),
+            ("Generator mismatch", "GENERATOR_MISMATCH"),
+            ("Stop playback/recording", "PROJECT_NOT_IDLE"),
+            ("Check instrument mute", "CHANNEL_MUTED_OR_ZERO"),
+            ("Incomplete Channel Rack", "RACK_INCOMPLETE"),
+            ("Bridge failed", "PREVIEW_BRIDGE_FAILED"),
+            ("ticket", "PREVIEW_TICKET_ERROR"),
+        ):
+            if fragment in str(error):
+                return code
+    return phase + "_FAILED"
+
+
 def main():
     if sys.platform != "win32":
         raise SystemExit("Run locally on Windows.")
@@ -146,6 +219,7 @@ def main():
         claim(ROOT, item)
         report(ROOT, item, "CANCELLED")
         return
+    phase = "SETUP"
     report(ROOT, item, "STARTING")
     try:
         script = Path(pyscript_gen.PIANO_ROLL_SCRIPTS_DIR) / pyscript_gen.APPLY_SCRIPT_NAME
@@ -164,17 +238,13 @@ def main():
         console("FL Studio > Options > MIDI settings")
         console("Input: FLStudioMCP RX / Enable / Controller type: FLStudioMCP")
         console("Output: FLStudioMCP TX / 두 항목의 Port 번호를 같게 설정하세요.")
-        report(ROOT, item, "MIDI_SETUP")
-        while True:
+        phase = "DIAGNOSIS"
+        if fresh:
+            report(ROOT, item, "MIDI_SETUP")
             input("FL Studio에서 프로젝트를 열고 설정 후 Enter > ")
-            doctor = subprocess.run([str(BRIDGE), "doctor", "--json"], timeout=40,
-                                    stdout=subprocess.PIPE, encoding="utf8")
-            check = json.loads(doctor.stdout)
-            console(check["status"], check.get("next",""))
-            if check["status"] == "READY":
-                break
-            report(ROOT, item, check["status"])
-        report(ROOT, item, "READY")
+        while not connection_check(ROOT, item, BRIDGE):
+            input("연결 설정을 확인하고 진단을 다시 하려면 Enter > ")
+        phase = "PREVIEW"
         console("빈 4/4 패턴에서 FL Keys 한 개를 열고 PAT 모드로 설정하세요. 재생과 녹음은 중지하세요.")
         console("피아노롤의 렌치 메뉴에서 MCP Apply를 이번 세션에 한 번만 실행하세요.")
         input("피아노롤을 열어 둔 상태에서 미리보려면 Enter > ")
@@ -189,8 +259,10 @@ def main():
     except (KeyboardInterrupt, EOFError):
         report(ROOT, item, "INTERRUPTED")
         raise
-    except Exception:
-        report(ROOT, item, "CHECK_CONSOLE")
+    except Exception as exc:
+        if not (ROOT / PENDING).exists():
+            phase = "APPLY"
+        report(ROOT, item, failure_code(phase, exc))
         raise
 
 
