@@ -18,6 +18,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 import desktop_link
+from piano_script import export_script
 from agent import BRIDGE, Plan, Strict, connect
 from score import build, load_score, portable
 from song import PARTS, Song, edit, render
@@ -47,7 +48,7 @@ def checked(value):
     return value
 
 
-def create_server(root, *, live=False, desktop=False, bridge=BRIDGE, port=8765):
+def create_server(root, *, live=False, desktop=False, install_piano=False, bridge=BRIDGE, port=8765):
     root = Path(root)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     server = FastMCP("FL Studio Agent", host="127.0.0.1", port=port, stateless_http=True,
@@ -133,6 +134,11 @@ def create_server(root, *, live=False, desktop=False, bridge=BRIDGE, port=8765):
                 raise ValueError("Keep inserted notes inside the selected bars")
             rows.append([lane, n.start, n.length, n.pitch, n.velocity])
         return save(song, build(song, rows), manual=True)
+
+    @server.tool(annotations=CREATE)
+    def fl_piano_script(revision: str | None = None, part: PART = "piano") -> dict[str, Any]:
+        """Export one draft part or a four-bar piano demo as a new .pyscript. Run manually on an empty 4/4 piano roll. No live edits."""
+        return export_script(root, revision, part, load, install=install_piano)
 
     @server.tool(annotations=CREATE)
     async def fl_export(revision: str) -> dict[str, Any]:
@@ -299,9 +305,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--http", action="store_true")
     mode.add_argument("--call", nargs=2, metavar=("TOOL", "JSON"))
+    parser.add_argument("--install-piano-script", action="store_true",
+                        help="Create one new script in the default FL user folder (one-shot only)")
     args = parser.parse_args()
+    if args.install_piano_script and (not args.call or args.call[0] != "fl_piano_script"):
+        parser.error("Installation requires --call fl_piano_script JSON")
     root = Path(__file__).resolve().parent / ".chat-data"
-    server = create_server(root, live=args.enable_live, desktop=args.enable_desktop, port=args.port)
+    server = create_server(root, live=args.enable_live, desktop=args.enable_desktop,
+                           install_piano=args.install_piano_script, port=args.port)
     if args.call:
         try:
             print(json.dumps(asyncio.run(once(server, *args.call)), ensure_ascii=False))

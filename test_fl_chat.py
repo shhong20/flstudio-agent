@@ -121,11 +121,11 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                     headers["Authorization"]=value
                     r=await c.post("/mcp",headers=headers,json=payload)
                     self.assertEqual(r.status_code,200 if value.endswith(token) else 401)
-                self.assertEqual(len(r.json()["result"]["tools"]),13)
+                self.assertEqual(len(r.json()["result"]["tools"]),14)
 
     async def test_stdio(self):
         import shutil
-        for name in ["fl_chat","desktop_link","studio","agent","install","score","song","preview"]:
+        for name in ["fl_chat","piano_script","desktop_link","studio","agent","install","score","song","preview"]:
             shutil.copy(Path(__file__).with_name(name+".py"),self.root)
         args=StdioServerParameters(command=sys.executable,args=[str(self.root/"fl_chat.py")],
                                     env={"PYTHONPATH":os.environ.get("PYTHONPATH","")})
@@ -133,7 +133,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(*streams) as client:
                 await client.initialize()
                 tools=(await client.list_tools()).tools
-                self.assertEqual(len(tools),13)
+                self.assertEqual(len(tools),14)
                 self.assertTrue(next(t for t in tools if t.name=="fl_apply").annotations.destructiveHint)
                 result=await client.call_tool("fl_compose",{"changes":{"bars":4,"bpm":92}})
                 self.assertFalse(result.isError)
