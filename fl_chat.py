@@ -18,8 +18,9 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 import desktop_link
+import instrument
 from piano_script import export_script
-from agent import BRIDGE, Plan, Strict, connect
+from agent import BRIDGE, Plan, Strict, bridge_session, connect, execute
 from score import build, load_score, portable
 from song import PARTS, Song, edit, render
 from studio import plan_part
@@ -175,12 +176,15 @@ def create_server(root, *, live=False, desktop=False, install_piano=False, bridg
         if len(calls) != 1:
             raise ValueError("Preview one FL operation at a time")
         state = await snapshot(calls)
+        return issue(dict(calls=calls, snapshot=digest(state)), state["fl_get_project_state"], description)
+
+    def issue(item, project, description):
         ticket = secrets.token_hex(16)
-        item = dict(calls=calls, snapshot=digest(state), expires=time.time()+120)
+        item["expires"] = time.time()+120
         with (root / (ticket+".json")).open("x", encoding="utf8") as out:
             json.dump(item, out)
         return dict(ticket=ticket, expires_in=120, live_change=False,
-                    project=state["fl_get_project_state"], action=description)
+                    project=project, action=description)
 
     @server.tool(annotations=CREATE)
     async def fl_preview(plan: Plan | Literal["undo"]) -> dict[str, Any]:
@@ -198,6 +202,40 @@ def create_server(root, *, live=False, desktop=False, install_piano=False, bridg
         plan = plan_part(build(song, rows), part)
         return await prepare(plan.calls(), dict(append_to_open_piano_roll=part,
                                                count=len(plan.notes), revision=revision))
+
+    @server.tool(annotations=CREATE)
+    async def fl_select_instrument(name: str, channel: int | None = None,
+                                   revision: str | None = None, part: PART = "piano",
+                                   play: bool = False) -> dict[str, Any]:
+        """Preview selecting one loaded generator by exact name, optionally appending a draft part and starting playback. For notes, confirm MCP Apply is armed and a test piano roll is open. Never loads a plugin or changes tempo. Use channel i for duplicates or renamed channels."""
+        if not live:
+            raise ValueError("Live writes disabled at startup")
+        if play and revision is None:
+            raise ValueError("Playback requires a draft part")
+        notes = []
+        if revision is not None:
+            song, rows = load(revision)
+            plan = plan_part(build(song, rows), part)
+            notes = plan.model_dump()["notes"]
+        target = await instrument.inspect_target(daw, name, channel)
+        if notes and (target["muted"] is not False or not (target["volume"] or 0) > 0):
+            raise ValueError("Check instrument mute and volume before adding notes")
+        action = dict(instrument=target["instrument"], channel=target["channel"],
+                      label=target["label"], pattern=target["project"]["pattern_number"],
+                      revision=revision, append_part=part if notes else None,
+                      count=len(notes), play=play, tempo_change=False)
+        return issue(dict(target=target, notes=notes, play=play), target["project"], action)
+
+    async def apply_instrument(item):
+        # Keep selection, checks and optional writing on one upstream connection.
+        if not Path(bridge).is_file():
+            raise ValueError("FL bridge missing on this device")
+        async with bridge_session(str(bridge)) as session:
+            async def run(calls):
+                return await execute(session, calls)
+            result = await instrument.apply_target(run, **item)
+        return dict(bridge_returned=True, result=result,
+                    verification="Check notes in FL. A trigger or Master peak cannot confirm insertion. Never auto-retry.")
 
     @server.tool(annotations=WRITE)
     async def fl_apply(ticket: str) -> dict[str, Any]:
@@ -218,6 +256,8 @@ def create_server(root, *, live=False, desktop=False, install_piano=False, bridg
                 claimed.unlink()
             if time.time() >= item["expires"]:
                 raise ValueError("Preview expired")
+            if "target" in item:
+                return await asyncio.wait_for(apply_instrument(item), timeout=90)
             state = await snapshot(item["calls"])
             if digest(state) != item["snapshot"] or time.time() >= item["expires"]:
                 raise ValueError("FL state changed or preview expired")

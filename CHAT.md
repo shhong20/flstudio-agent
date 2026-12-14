@@ -82,3 +82,15 @@ FL Studio에서 테스트 패턴을 재생한 상태로 저장소의 `Check-Audi
 - `signal`이면 FL 세션에서 신호를 감지했다. 실제 청취 여부는 출력 장치와 스피커에서 확인한다.
 - `no_signal_observed`이면 측정한 3초 동안 신호를 감지하지 못했다. PAT 모드, 선택 패턴, 악기와 믹서 경로를 확인한다.
 - `unobserved`, `meter_unavailable`, `unavailable`은 측정 불가다. ASIO 전용 드라이버나 다른 장치로 출력하면 Windows 기본 장치 측정에서 누락될 수 있다.
+
+## 불러온 악기 선택과 파트 재생
+
+GPT와 Claude에서 `fl_select_instrument`로 채널 선택만 미리 보거나, 선택과 파트 추가 및 재생을 함께 미리 볼 수 있다. FL Studio와 같은 Windows 또는 macOS 환경에서 브리지를 설정하고 `--enable-live`를 켠다. WSL에서 MIDI 파일만 생성한 상태라면 Windows FL Studio 브리지 연결이 따로 필요하다.
+
+1. 복사본 프로젝트에서 FL Keys를 불러온다. 재생과 녹음을 멈추고 4/4 빈 패턴을 선택한다. 음표를 넣을 때는 피아노롤을 열고 이번 세션에서 브리지의 MCP Apply를 한 번 실행해 마지막 스크립트로 유지한다. 재생까지 요청하려면 PAT 모드를 확인한다.
+2. `fl_get_project`에서 채널 이름과 번호 `i`를 확인한다. `fl_select_instrument`에 `{"name":"FL Keys"}`를 보내면 선택만 미리 본다. 같은 이름이 여러 개거나 채널명을 변경했다면 실제 번호를 `{"name":"FL Keys","channel":2}`처럼 지정한다. 브리지가 반환한 실제 악기 이름도 일치해야 한다.
+3. 작곡한 파트를 넣고 들으려면 같은 서버의 `fl_compose`가 반환한 ID로 `fl_select_instrument`에 `{"name":"FL Keys","revision":"발급된 ID","part":"piano","play":true}`를 전달한다. 재생 기본값은 꺼짐이다. 기존 음표에 추가하므로 빈 패턴인지 직접 확인한다. 템포, PAT/SONG 모드, 음소거 설정은 바뀌지 않는다.
+4. 프로젝트, 패턴, 채널, 음표 수와 재생 여부를 사용자와 확인하고 승인된 경우에만 `fl_apply`에 해당 티켓을 한 번 전달한다. 채널 전환 뒤 피아노롤 전환을 확인하지 못하면 음표 입력을 중단한다. 중단 전의 채널 선택이나 입력은 유지될 수 있으므로 자동 재시도하지 않는다.
+5. `selected`는 채널 선택 확인, `notes_triggered`는 입력 단축키 전송, `playback_started`는 재생 상태 재조회 결과다. `master_peak_db`는 재생 직후 Master 측정값이다. 브리지에서 실제 음표 삽입과 해당 악기만의 소리를 확인할 수 없으므로 `notes_verified`는 false다. 상태 조회와 변경 사이에 다른 조작을 하지 않는다.
+
+악기 자동 선택은 현재 Channel Rack에 있는 악기를 대상으로 한다. 새 플러그인을 불러오거나 닫힌 피아노롤에 임의로 입력하지 않는다.

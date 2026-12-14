@@ -16,6 +16,8 @@ async def check():
     expected.update(fl_pattern_list=[], fl_get_routing_all=[], fl_plugin_list=["track"],
                     fl_plugin_get_params=["track", "slot"],
                     fl_plugin_set_param=["track", "slot", "param", "value"])
+    expected.update(fl_arrange_select_channel=["channel"], fl_get_play_state=[],
+                    fl_plugin_preset=["track", "slot", "op"])
     expected["fl_get_channel_routing"] = []
     expected["fl_get_track_level"] = ["track"]
     for kind in ("eq", "compression", "reverb"):

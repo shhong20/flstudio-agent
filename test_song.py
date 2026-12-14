@@ -56,6 +56,13 @@ class CompositionTests(unittest.TestCase):
         self.assertEqual(revise(Song(), "change", "ollama", "test").variation, 2)
         self.assertEqual(call.call_args.args[0].full_url, "http://127.0.0.1:11434/api/chat")
 
+    def test_bridge_project_fields(self):
+        state = {"fl_get_project_state":{"tempo_bpm":95}, "fl_get_channel_state":{
+            "channels":[{"i":0,"name":"FL Keys"}]}}
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(project_defaults(state), 95)
+            self.assertIn("piano 0", out.getvalue())
+
     def test_project(self):
         state = {"fl_get_project_state":{"tempo":123}, "fl_get_channel_state":{
             "channels":[{"index":1,"name":"Grand Piano"}]}}
