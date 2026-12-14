@@ -71,3 +71,14 @@ FL Studio가 설치된 컴퓨터에서 이 브랜치의 소스를 준비하고 �
 - MCP에서는 새 초안 폴더에만 내보낸다. 반환된 파일을 FL Studio 사용자 데이터의 `Settings/Piano roll scripts`에 새 이름으로 복사한다.
 - 사용자가 설치를 요청하면 로컬에서 `PYTHON fl_chat.py --install-piano-script --call fl_piano_script "{}"`를 사용할 수 있다. Windows와 macOS의 기본 문서 폴더를 지원한다. WSL은 Windows 사용자 Downloads 바로 아래의 저장소에서 실행한다. 폴더가 없거나 파일명이 중복되면 중단한다.
 - 피아노 악기와 빈 패턴을 선택하고 4/4 피아노롤의 Scripts 메뉴에서 FL Chat을 연다. Preview notes를 켜고 위치와 음표를 확인한다. Accept로 적용하거나 Cancel로 취소한다. 프로젝트의 템포와 악기는 그대로 유지된다.
+
+## Windows에서 소리가 나지 않을 때
+
+FL Studio에서 테스트 패턴을 재생한 상태로 저장소의 `Check-Audio-Windows.cmd`를 실행한다. 5초 후 Windows 기본 멀티미디어 출력과 확인된 FL Studio 프로세스의 세션만 검사한다. FL Studio 창에 포커스를 돌려 두면 백그라운드에서 오디오가 중단되는 경우를 피할 수 있다. 소리나 화면을 녹화하지 않고 장치와 프로젝트 설정을 유지한다. 진단은 Windows Python으로 실행되며 별도 패키지가 필요 없다.
+
+`fl_desktop_status`는 같은 폴더에서 실행한 최근 5분 이내의 결과를 `windows_audio_check`로 반환한다. 표시 기한이 지나도 로컬 .chat-desktop/audio.json에는 마지막 판정과 시각이 남는다. 연결 프로그램을 닫은 상태에서도 진단할 수 있다.
+
+- `muted_or_zero`이면 해당 출력 또는 앱의 Windows 볼륨 믹서를 확인한다.
+- `signal`이면 FL 세션에서 신호를 감지했다. 실제 청취 여부는 출력 장치와 스피커에서 확인한다.
+- `no_signal_observed`이면 측정한 3초 동안 신호를 감지하지 못했다. PAT 모드, 선택 패턴, 악기와 믹서 경로를 확인한다.
+- `unobserved`, `meter_unavailable`, `unavailable`은 측정 불가다. ASIO 전용 드라이버나 다른 장치로 출력하면 Windows 기본 장치 측정에서 누락될 수 있다.

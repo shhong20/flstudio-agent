@@ -163,3 +163,21 @@ class Desktop:
         finally:
             claimed.unlink(missing_ok=True)
         write(self.box / (request + ".json"), reply)
+
+
+def audio_status(box=BOX):
+    """Only expose a recent, local, user-initiated diagnostic summary."""
+    try:
+        data = read(box / "audio.json")
+        age = time.time() - data["checked_at"]
+        if not 0 <= age <= 300 or type(data["fl_verified"]) is not bool:
+            return None
+        if data["output"] not in ("unmuted", "muted_or_zero", "unavailable"):
+            return None
+        if data["fl_session"] not in ("signal", "no_signal_observed", "meter_unavailable",
+                                     "muted_or_zero", "unobserved"):
+            return None
+        return dict(output=data["output"], fl_session=data["fl_session"],
+                    fl_verified=data["fl_verified"], age_seconds=int(age))
+    except (KeyError, OSError, ValueError, TypeError, OverflowError):
+        return None

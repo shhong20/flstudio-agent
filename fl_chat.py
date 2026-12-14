@@ -227,9 +227,12 @@ def create_server(root, *, live=False, desktop=False, install_piano=False, bridg
 
     @server.tool(annotations=READ)
     def fl_desktop_status() -> dict[str, Any]:
-        """Read the native desktop helper heartbeat and FL process state, independent of the MIDI bridge."""
+        """Read native helper status plus any Windows audio check from the last five minutes."""
         state = desktop_link.status()
         state.pop("session", None)
+        audio = desktop_link.audio_status()
+        if audio is not None:
+            state["windows_audio_check"] = audio
         return dict(state, requests_enabled=desktop)
 
     @server.tool(annotations=WRITE)
