@@ -104,3 +104,13 @@ Windows 다운로드 폴더의 같은 체크아웃을 양쪽에서 사용한다.
 3. FL Studio를 열고 Options > MIDI settings에서 입력 RX의 Enable을 켜고 Controller type을 FLStudioMCP로 지정한다. 출력 TX와 같은 포트 번호를 설정한다. 콘솔에서 Enter로 진단한다.
 4. READY가 나오면 복사본에서 FL Keys 하나와 빈 4/4 패턴을 고른다. PAT 모드로 놓고 재생과 녹음을 중지한다. FL Keys 피아노롤을 열고 렌치 메뉴에서 MCP Apply를 이번 세션에 한 번 실행한다. 미리보기 후 표시된 대상이 맞을 때만 YES를 입력하고 5초 안에 피아노롤로 돌아간다. 템포는 기존 값을 유지한다.
 5. `fl_desktop_status`의 `windows_keys`에서 최근 30분간 해당 revision의 실행 단계와 Master 측정값을 확인한다. 실제 음표 삽입과 청취 여부는 별도로 확인한다. 중단된 변경은 자동으로 다시 적용하지 않는다.
+
+### Windows MIDI 연결만 진단하기
+
+설치 후 FL Studio와 loopMIDI를 켜고 `Check-MIDI-Windows.cmd`를 실행한다. 준비 중인 곡이 없어도 된다. 브리지의 `doctor`가 연결을 확인하고, 하트비트가 없으면 기본 TX와 RX 입력을 4초간 수신한다. 변경 명령을 보내거나 곡을 적용하지 않는다. 검사 시각과 단계별 결과는 `.chat-data/midi-*.json`에 저장한다. MIDI 원문과 다른 장치 이름은 기록하지 않는다.
+
+- `TX_NO_SYSEX`가 나오면 FL Studio의 Options → Enable MIDI remote control과 View → Script output을 확인한다. Interpreter 탭만 있으면 RX의 컨트롤러가 실제 로드되는지 확인한다. FLStudioMCP 탭이 있다면 초기화 오류를 확인하고 필요하면 Reload script로 다시 로드한다.
+- `HEARTBEAT_ON_RX`가 나오면 출력 포트 지정이 뒤바뀌었는지 확인한다. 입력 RX와 출력 TX가 같은 번호여야 한다.
+- `TX_UNAVAILABLE`이면 TX의 missing, ambiguous, open_failed 값을 구분한다. `TX_SYSEX_WITHOUT_HEARTBEAT`는 신호는 왔지만 하트비트를 인식하지 못한 경우다.
+- `TX_HEARTBEAT_AFTER_CHECK`는 별도 수신 검사에서만 하트비트를 확인한 경우다. `PING_FAILED`나 `PING_TIMEOUT`이면 하트비트 수신 후 왕복 확인이 실패했다. FL의 대화상자를 닫고 RX 입력 경로를 점검한다.
+- `READY`는 왕복 통신 확인 결과다. 음표 입력과 오디오 출력은 별도 단계다.
