@@ -1,8 +1,10 @@
 """FL Studio Agent. Generate a plan locally or via a provider, then preview it."""
 import argparse
+from contextlib import asynccontextmanager
 import asyncio
 import json
 import os
+import sys
 import urllib.request
 from typing import Literal
 from pathlib import Path
@@ -204,7 +206,7 @@ async def invoke(session, name, args):
                 data = json.loads(data[0])
             except ValueError:
                 data = data[0]
-    print(name, json.dumps(data, ensure_ascii=False), flush=True)
+    print(name, json.dumps(data, ensure_ascii=False), file=sys.stderr, flush=True)
     if result.isError or (isinstance(data, dict) and
                           (data.get("ok") is False or data.get("error"))):
         raise RuntimeError(f"{name} failed. Check FL before retrying.")
@@ -216,7 +218,8 @@ async def execute(session, calls):
         raise RuntimeError("Bridge is not ready. Follow the printed next step.")
     results = {}
     for name, args in calls:
-        write = not (name.startswith("fl_get_") or name in {
+        write = not (name.startswith("fl_get_") or
+                     (name == "fl_plugin_preset" and args.get("op") == "info") or name in {
             "fl_plugin_list", "fl_plugin_get_params", "fl_pattern_list"})
         if write:
             log_event(name, "requested")
@@ -230,13 +233,18 @@ async def execute(session, calls):
 
     return results
 
-async def connect(command, calls):
+@asynccontextmanager
+async def bridge_session(command):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     async with stdio_client(StdioServerParameters(command=command)) as streams:
         async with ClientSession(*streams) as session:
             await session.initialize()
-            return await execute(session, calls)
+            yield session
+
+async def connect(command, calls):
+    async with bridge_session(command) as session:
+        return await execute(session, calls)
 
 async def inspect_fx(command, args):
     state = await connect(command, [

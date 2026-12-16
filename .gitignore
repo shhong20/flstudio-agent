@@ -14,3 +14,5 @@ dist/
 *.studio
 *.pcm
 *.raw
+.chat-data/
+.chat-desktop/

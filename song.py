@@ -208,7 +208,7 @@ def render(song):
 def project_defaults(state):
     project = state["fl_get_project_state"]
     channels = state["fl_get_channel_state"]
-    tempo = project.get("bpm", project.get("tempo"))
+    tempo = project.get("tempo_bpm", project.get("bpm", project.get("tempo")))
     if not isinstance(tempo, (int, float)) or not 30 <= tempo <= 300:
         raise ValueError("Could not read project BPM")
     print("Channel suggestions (local only)")
@@ -217,7 +217,7 @@ def project_defaults(state):
         for part, pattern in zip(PARTS, ("keys|piano|피아노", "bass|베이스",
                                         "lead|flute|멜로디", "drum|kick|드럼")):
             if re.search(pattern, name):
-                print(part, ch.get("index"), name)
+                print(part, ch.get("i", ch.get("index")), name)
     return round(tempo)
 
 def save(directory, song, midi=None):
